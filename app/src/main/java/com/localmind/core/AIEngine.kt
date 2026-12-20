@@ -4,7 +4,6 @@ import com.localmind.Msg
 
 /** Which runtime a model file needs. */
 enum class EngineKind(val label: String) {
-    MEDIAPIPE("MediaPipe .task"),
     LITERT_LM("LiteRT-LM"),
     LLAMA_CPP("GGUF · llama.cpp");
 
@@ -14,7 +13,6 @@ enum class EngineKind(val label: String) {
             return when {
                 n.endsWith(".gguf") -> LLAMA_CPP
                 n.endsWith(".litertlm") -> LITERT_LM
-                n.endsWith(".task") || n.endsWith(".bin") -> MEDIAPIPE
                 else -> null
             }
         }

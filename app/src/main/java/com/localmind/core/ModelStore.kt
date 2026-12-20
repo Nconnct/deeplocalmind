@@ -51,8 +51,11 @@ class ModelStore(private val context: Context) {
         }
 
         val name = (rawName ?: "model.gguf").replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (name.lowercase().endsWith(".task")) {
+            throw IOException("MediaPipe .task models aren't supported. Download the .litertlm version of the model instead.")
+        }
         if (EngineKind.forFile(name) == null) {
-            throw IOException("Unsupported file. Choose a .gguf, .litertlm or .task model.")
+            throw IOException("Unsupported file. Choose a .gguf or .litertlm model.")
         }
         if (size > 0 && dir.usableSpace < size + 64L * 1024 * 1024) {
             throw IOException("Not enough free storage for this model.")

@@ -10,8 +10,7 @@ A small Android chat app that runs LLMs on your phone, with an optional web-sear
 | File | Engine | Where to get it |
 |---|---|---|
 | `.gguf` | llama.cpp | Hugging Face, e.g. Qwen2.5 0.5B/1.5B Instruct Q4_K_M, SmolLM2, Gemma, Llama 3.2 |
-| `.litertlm` | LiteRT-LM | `litert-community` on Hugging Face |
-| `.task` | MediaPipe | `litert-community/Gemma3-1B-IT` (`gemma3-1b-it-int4.task`) |
+| `.litertlm` | LiteRT-LM | `litert-community` on Hugging Face (pick the files ending in `.litertlm`) |
 
 Several models can be imported. Use **Manage models** on the home screen to switch or delete.
 Chat templates are picked from the file name (Gemma, Qwen/SmolLM, Llama 3, Phi-3); other GGUF models use a plain prompt, which works best with instruct models.
@@ -27,10 +26,11 @@ Small models cannot call tools reliably, so the app searches for them rather tha
 - The model unloads when the app leaves the screen, to free RAM, and reloads when you reopen the chat.
 - CPU only, arm64 phones.
 - Each engine's native library loads only when you use a model of that type.
+- Older MediaPipe `.task` files are not supported; download the `.litertlm` version.
 
 ## Layout
 - `core/AIEngine.kt`: engine interface and file-type routing
-- `core/MediaPipeEngine.kt`, `LiteRtLmEngine.kt`, `LlamaCppEngine.kt`: the three backends
+- `core/LiteRtLmEngine.kt`, `LlamaCppEngine.kt`: the two backends
 - `core/WebSearch.kt`: search and prompt building
 - `core/PromptBuilder.kt`, `core/ModelStore.kt`
 - `MainViewModel.kt`, `MainActivity.kt`, `ui/`

@@ -9,7 +9,6 @@ import com.localmind.core.AIEngine
 import com.localmind.core.EngineKind
 import com.localmind.core.LiteRtLmEngine
 import com.localmind.core.LlamaCppEngine
-import com.localmind.core.MediaPipeEngine
 import com.localmind.core.ModelStore
 import com.localmind.core.WebSearch
 import kotlinx.coroutines.CancellationException
@@ -67,7 +66,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun createEngine(kind: EngineKind): AIEngine = when (kind) {
-        EngineKind.MEDIAPIPE -> MediaPipeEngine(app)
         EngineKind.LITERT_LM -> LiteRtLmEngine(app)
         EngineKind.LLAMA_CPP -> LlamaCppEngine(app)
     }

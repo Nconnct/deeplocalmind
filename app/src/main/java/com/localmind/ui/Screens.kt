@@ -115,7 +115,7 @@ fun HomeScreen(
                         Text("No model yet", fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Import a .gguf, .litertlm or .task model to begin.",
+                            "Import a .gguf or .litertlm model to begin.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

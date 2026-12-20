@@ -60,10 +60,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
-    // Engine 1: MediaPipe, runs .task models
-    implementation("com.google.mediapipe:tasks-genai:0.10.27")
-    // Engine 2: LiteRT-LM, runs .litertlm models
+    // Engine 1: LiteRT-LM, runs .litertlm models
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
-    // Engine 3: llama.cpp, runs .gguf models
+    // Engine 2: llama.cpp, runs .gguf models
     implementation("io.github.ljcamargo:llamacpp-kotlin:0.4.0")
 }
