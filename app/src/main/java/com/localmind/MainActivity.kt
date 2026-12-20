@@ -1,0 +1,99 @@
+package com.localmind
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import com.localmind.ui.Banner
+import com.localmind.ui.ChatScreen
+import com.localmind.ui.HomeScreen
+import com.localmind.ui.LocalMindTheme
+import kotlinx.coroutines.delay
+
+class MainActivity : ComponentActivity() {
+
+    private val vm: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent { LocalMindTheme { App(vm) } }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Free the model's RAM when the app is no longer visible (not on rotation).
+        if (!isChangingConfigurations) vm.unloadIfIdle()
+    }
+}
+
+@Composable
+fun App(vm: MainViewModel) {
+    val state by vm.state.collectAsState()
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importModel(uri)
+    }
+
+    // Load the model when the chat opens.
+    LaunchedEffect(state.screen, state.ready, state.loading, state.loadError, state.modelName) {
+        if (state.screen == Screen.Chat && state.modelName != null &&
+            !state.ready && !state.loading && state.loadError == null
+        ) vm.load()
+    }
+
+    // Auto-dismiss notices.
+    LaunchedEffect(state.notice) {
+        if (state.notice != null) {
+            delay(6000)
+            vm.dismissNotice()
+        }
+    }
+
+    BackHandler(enabled = state.screen == Screen.Chat) { vm.goHome() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .systemBarsPadding(),
+    ) {
+        when (state.screen) {
+            Screen.Home -> HomeScreen(
+                state = state,
+                onImport = { picker.launch(arrayOf("*/*")) },
+                onStart = vm::openChat,
+                onToggleWeb = vm::toggleWeb,
+                onSelectModel = vm::selectModel,
+                onDeleteModel = vm::deleteModel,
+            )
+            Screen.Chat -> ChatScreen(
+                state = state,
+                onBack = vm::goHome,
+                onNew = vm::newChat,
+                onToggleWeb = vm::toggleWeb,
+                onSend = vm::send,
+                onRetry = vm::retryLoad,
+            )
+        }
+        val notice = state.notice
+        if (notice != null) {
+            Banner(notice, onDismiss = vm::dismissNotice, modifier = Modifier.align(Alignment.TopCenter))
+        }
+    }
+}

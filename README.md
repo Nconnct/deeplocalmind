@@ -1,1 +1,36 @@
-# deeplocalmind
+# LocalMind
+
+A small Android chat app that runs LLMs on your phone, with an optional web-search switch.
+
+## Build
+**Android Studio** (current stable, JDK 17): open this folder, let Gradle sync, press Run.
+**GitHub**: push this folder to a repo; the *Build APK* workflow produces `LocalMind-debug-apk`.
+
+## Models (import with the Import model button)
+| File | Engine | Where to get it |
+|---|---|---|
+| `.gguf` | llama.cpp | Hugging Face, e.g. Qwen2.5 0.5B/1.5B Instruct Q4_K_M, SmolLM2, Gemma, Llama 3.2 |
+| `.litertlm` | LiteRT-LM | `litert-community` on Hugging Face |
+| `.task` | MediaPipe | `litert-community/Gemma3-1B-IT` (`gemma3-1b-it-int4.task`) |
+
+Several models can be imported. Use **Manage models** on the home screen to switch or delete.
+Chat templates are picked from the file name (Gemma, Qwen/SmolLM, Llama 3, Phi-3); other GGUF models use a plain prompt, which works best with instruct models.
+
+## Web access
+The **Web access** switch (home screen and chat header) controls all network use.
+- **Off**: the app makes no network requests.
+- **On**: each message first runs a keyless web search (DuckDuckGo, with Wikipedia as fallback). The top results are added to the prompt and the sources are shown under the answer.
+
+Small models cannot call tools reliably, so the app searches for them rather than letting the model decide.
+
+## Notes
+- The model unloads when the app leaves the screen, to free RAM, and reloads when you reopen the chat.
+- CPU only, arm64 phones.
+- Each engine's native library loads only when you use a model of that type.
+
+## Layout
+- `core/AIEngine.kt`: engine interface and file-type routing
+- `core/MediaPipeEngine.kt`, `LiteRtLmEngine.kt`, `LlamaCppEngine.kt`: the three backends
+- `core/WebSearch.kt`: search and prompt building
+- `core/PromptBuilder.kt`, `core/ModelStore.kt`
+- `MainViewModel.kt`, `MainActivity.kt`, `ui/`
