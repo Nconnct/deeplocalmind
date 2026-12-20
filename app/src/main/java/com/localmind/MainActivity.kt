@@ -35,10 +35,14 @@ class MainActivity : ComponentActivity() {
         setContent { LocalMindTheme { App(vm) } }
     }
 
+    override fun onStart() {
+        super.onStart()
+        vm.onForegrounded()
+    }
+
     override fun onStop() {
         super.onStop()
-        // Free the model's RAM when the app is no longer visible (not on rotation).
-        if (!isChangingConfigurations) vm.unloadIfIdle()
+        vm.onBackgrounded()
     }
 }
 

@@ -19,7 +19,8 @@ object PromptBuilder {
         }
     }
 
-    fun build(history: List<Msg>, template: Template, charBudget: Int): String {
+    fun build(history: List<Msg>, template: Template, charBudget: Int, modelName: String = ""): String {
+        val noThink = "qwen3" in modelName.lowercase()
         val picked = ArrayDeque<Msg>()
         var used = 0
         for (m in history.asReversed()) {
@@ -36,8 +37,11 @@ object PromptBuilder {
         while (picked.isNotEmpty() && !picked.first.fromUser) picked.removeFirst()
 
         val sb = StringBuilder()
-        for (m in picked) {
-            val text = m.text.trim()
+        val items = picked.toList()
+        val lastUserIndex = items.indexOfLast { it.fromUser }
+        for ((idx, m) in items.withIndex()) {
+            var text = m.text.trim()
+            if (noThink && template == Template.CHATML && idx == lastUserIndex) text += " /no_think"
             when (template) {
                 Template.GEMMA ->
                     sb.append("<start_of_turn>").append(if (m.fromUser) "user" else "model")

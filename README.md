@@ -18,12 +18,13 @@ Chat templates are picked from the file name (Gemma, Qwen/SmolLM, Llama 3, Phi-3
 ## Web access
 The **Web access** switch (home screen and chat header) controls all network use.
 - **Off**: the app makes no network requests.
-- **On**: each message first runs a keyless web search (DuckDuckGo, with Wikipedia as fallback). The top results are added to the prompt and the sources are shown under the answer.
+- **On**: each message first runs a keyless web search (Google News for news questions, otherwise DuckDuckGo, with Bing and Wikipedia as fallbacks). The current date and time are also added to the prompt. The top results are added to the prompt and the sources are shown under the answer.
 
 Small models cannot call tools reliably, so the app searches for them rather than letting the model decide.
 
 ## Notes
-- The model unloads when the app leaves the screen, to free RAM, and reloads when you reopen the chat.
+- Your chat is saved on the device and restored when you reopen the app.
+- The model stays loaded for 10 minutes after you leave the app, then unloads to free RAM and reloads when you return to the chat.
 - CPU only, arm64 phones.
 - Each engine's native library loads only when you use a model of that type.
 - Older MediaPipe `.task` files are not supported; download the `.litertlm` version.

@@ -100,7 +100,7 @@ class LlamaCppEngine(context: Context) : AIEngine {
         tokenCb = onToken
         doneCb = onDone
         errorCb = onError
-        val prompt = PromptBuilder.build(history, PromptBuilder.detect(modelName), historyCharBudget)
+        val prompt = PromptBuilder.build(history, PromptBuilder.detect(modelName), historyCharBudget, modelName)
         scope.launch {
             try {
                 h.predict(prompt)

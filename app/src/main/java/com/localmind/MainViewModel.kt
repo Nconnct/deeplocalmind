@@ -13,12 +13,21 @@ import com.localmind.core.ModelStore
 import com.localmind.core.WebSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 enum class Screen { Home, Chat }
 
@@ -51,15 +60,21 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val store = ModelStore(app)
     private val prefs = app.getSharedPreferences("localmind", Context.MODE_PRIVATE)
+    private val chatFile = File(app.filesDir, "chat.json")
 
     // Engines are created on demand so unused native libraries are never loaded.
     private val engines = mutableMapOf<EngineKind, AIEngine>()
     private var current: AIEngine? = null
 
-    private val _state = MutableStateFlow(UiState(webEnabled = prefs.getBoolean("web", false)))
+    private var foreground = true
+    private var idleJob: Job? = null
+
+    private val _state = MutableStateFlow(
+        UiState(webEnabled = prefs.getBoolean("web", false), messages = loadChat())
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private var nextId = 0L
+    private var nextId = (_state.value.messages.maxOfOrNull { it.id } ?: -1L) + 1
 
     init {
         refreshModels()
@@ -87,6 +102,72 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 modelSizeMb = ((active?.length() ?: 0L) / 1_048_576L).toInt(),
             )
         }
+    }
+
+    // ---- chat history on disk ----------------------------------------------
+
+    private fun loadChat(): List<Msg> = try {
+        if (!chatFile.exists()) {
+            emptyList()
+        } else {
+            val arr = JSONArray(chatFile.readText())
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                Msg(
+                    id = o.getLong("id"),
+                    fromUser = o.getBoolean("u"),
+                    text = o.getString("t"),
+                    sources = if (o.isNull("s")) null else o.getString("s"),
+                )
+            }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun saveChat() {
+        val msgs = _state.value.messages.filter { it.text.isNotBlank() }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val arr = JSONArray()
+                for (m in msgs) {
+                    val o = JSONObject()
+                    o.put("id", m.id)
+                    o.put("u", m.fromUser)
+                    o.put("t", m.text)
+                    o.put("s", m.sources ?: JSONObject.NULL)
+                    arr.put(o)
+                }
+                chatFile.writeText(arr.toString())
+            } catch (e: Exception) {
+                // Saving history is best-effort.
+            }
+        }
+    }
+
+    // ---- app visibility -----------------------------------------------------
+
+    /** Keep the model loaded for a while in the background, then free its RAM. */
+    fun onBackgrounded() {
+        foreground = false
+        saveChat()
+        idleJob?.cancel()
+        idleJob = viewModelScope.launch {
+            delay(IDLE_UNLOAD_MS)
+            val s = _state.value
+            if (!foreground && !busy(s) && s.ready) {
+                unloadAll()
+                _state.update { it.copy(ready = false) }
+            }
+        }
+    }
+
+    fun onForegrounded() {
+        foreground = true
+        idleJob?.cancel()
+        idleJob = null
+        val s = _state.value
+        if (s.screen == Screen.Chat && !s.ready && !s.loading && s.modelName != null && s.loadError == null) load()
     }
 
     // ---- navigation / settings -------------------------------------------
@@ -126,6 +207,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 _state.update {
                     it.copy(importProgress = null, messages = emptyList(), notice = "Model imported. Tap Start chat.")
                 }
+                saveChat()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -143,6 +225,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         store.setActive(name)
         refreshModels()
         _state.update { it.copy(ready = false, loadError = null, messages = emptyList()) }
+        saveChat()
     }
 
     fun deleteModel(name: String) {
@@ -153,6 +236,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             _state.update {
                 it.copy(ready = false, loadError = null, messages = emptyList(), screen = Screen.Home)
             }
+            saveChat()
         }
         store.delete(name)
         refreshModels()
@@ -162,7 +246,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun load() {
         val s = _state.value
-        if (s.ready || s.loading) return
+        if (s.ready || s.loading || !foreground) return
         val file = store.activeFile() ?: return
         val kind = EngineKind.forFile(file.name)
         if (kind == null) {
@@ -170,11 +254,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
         _state.update { it.copy(loading = true, loadError = null) }
+        val earlier = s.messages
         viewModelScope.launch {
             try {
                 val engine = engines.getOrPut(kind) { createEngine(kind) }
                 engines.forEach { (k, e) -> if (k != kind) e.unload() }
                 current = engine
+                engine.seedHistory(earlier)
                 engine.load(file.absolutePath)
                 _state.update { it.copy(ready = true, loading = false) }
             } catch (e: CancellationException) {
@@ -189,14 +275,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun retryLoad() {
         _state.update { it.copy(loadError = null) }
         load()
-    }
-
-    /** Frees the model's RAM when the app goes to the background. */
-    fun unloadIfIdle() {
-        val s = _state.value
-        if (busy(s) || !s.ready) return
-        unloadAll()
-        _state.update { it.copy(ready = false, screen = Screen.Home) }
     }
 
     private fun friendly(t: Throwable, kind: EngineKind): String {
@@ -236,13 +314,16 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 } catch (e: Exception) {
                     emptyList()
                 }
+                input = s.messages + userMsg.copy(text = WebSearch.buildPrompt(clean, results, nowText()))
                 if (results.isNotEmpty()) {
-                    input = s.messages + userMsg.copy(text = WebSearch.buildPrompt(clean, results))
                     val src = WebSearch.sourcesLine(results)
                     _state.update { st -> st.copy(searching = false, messages = withLastSources(st.messages, src)) }
                 } else {
                     _state.update {
-                        it.copy(searching = false, notice = "Web search found nothing, so I answered offline.")
+                        it.copy(
+                            searching = false,
+                            notice = "Web search found nothing (no connection?), so I answered from my own knowledge.",
+                        )
                     }
                 }
             }
@@ -261,6 +342,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_state.value.generating) return
         current?.reset()
         _state.update { it.copy(messages = emptyList()) }
+        saveChat()
+    }
+
+    private fun nowText(): String {
+        val f = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", Locale.getDefault())
+        return f.format(Date()) + " (" + TimeZone.getDefault().id + ")"
     }
 
     private fun withLastSources(msgs: List<Msg>, src: String): List<Msg> {
@@ -287,6 +374,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 notice = if (empty) "The model returned an empty reply. Try rephrasing." else s.notice,
             )
         }
+        saveChat()
     }
 
     private fun failGeneration(message: String) {
@@ -300,9 +388,15 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 notice = "Generation stopped: $message",
             )
         }
+        saveChat()
     }
 
     override fun onCleared() {
         unloadAll()
+    }
+
+    companion object {
+        /** How long the model stays in RAM after you leave the app. */
+        private const val IDLE_UNLOAD_MS = 10 * 60 * 1000L
     }
 }

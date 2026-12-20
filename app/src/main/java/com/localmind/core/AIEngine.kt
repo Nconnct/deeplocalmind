@@ -42,6 +42,9 @@ interface AIEngine {
         onError: (String) -> Unit,
     )
 
+    /** Give engines that keep their own chat memory the earlier messages (call before load). */
+    fun seedHistory(history: List<Msg>) {}
+
     /** Forget conversation state (engines that keep their own). */
     fun reset() {}
 
