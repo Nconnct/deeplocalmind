@@ -52,7 +52,28 @@ jobs:
 
       - name: Build debug APK
         working-directory: ${{ steps.proj.outputs.dir }}
-        run: gradle assembleDebug --stacktrace --no-daemon
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Summarise errors
+        if: failure()
+        run: |
+          {
+            echo '### Build errors'
+            echo '```'
+            grep -nE "^e: |error:|CMake Error|What went wrong|FAILURE:|Could not resolve|FAILED$" -A3 build.log | head -150 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "===== ERRORS ====="
+          grep -nE "^e: |error:|CMake Error|What went wrong|FAILURE:|Could not resolve|FAILED$" -A3 build.log | head -150 || true
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - name: Collect APK
         run: |
