@@ -5,6 +5,9 @@
 //  - the KV cache is reused between turns when the new prompt starts with the old one
 #include <jni.h>
 #include <android/log.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +32,10 @@ struct Handle {
     int nCtx = 0;
     int nBatch = 256;
 };
+
+// True when the model file is much bigger than RAM. Then we must not ask the kernel to prefetch
+// the whole file (llama.cpp does that by default); pages are read only when they are touched.
+std::atomic<bool> g_randomAccess{false};
 
 std::mutex g_logMutex;
 std::string g_lastError;
@@ -59,6 +66,12 @@ size_t complete_utf8_len(const std::string& s) {
 
 }  // namespace
 
+// llama.cpp's mmap code is compiled with posix_madvise renamed to this function (see CMakeLists.txt).
+extern "C" int localmind_madvise(void* addr, size_t len, int advice) {
+    if (g_randomAccess.load() && advice == POSIX_MADV_WILLNEED) advice = POSIX_MADV_RANDOM;
+    return posix_madvise(addr, len, advice);
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpath, jint nCtx,
                                                jint nThreads, jint nBatch) {
@@ -75,6 +88,15 @@ Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpa
     const char* cpath = env->GetStringUTFChars(jpath, nullptr);
     std::string path(cpath);
     env->ReleaseStringUTFChars(jpath, cpath);
+
+    {
+        struct stat st{};
+        const double ram = static_cast<double>(sysconf(_SC_PHYS_PAGES)) * static_cast<double>(sysconf(_SC_PAGE_SIZE));
+        const bool big = stat(path.c_str(), &st) == 0 && static_cast<double>(st.st_size) > ram * 0.5;
+        g_randomAccess = big;
+        LOGI("model file %lld bytes, RAM %.0f bytes, on-demand paging: %s",
+             static_cast<long long>(st.st_size), ram, big ? "yes" : "no");
+    }
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;

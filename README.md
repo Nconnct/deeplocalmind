@@ -53,3 +53,19 @@ Menu → **Project folder…** and pick a folder. With a GGUF model loaded, the 
 - Deleted or overwritten files are first copied into `.localmind_trash` inside the folder.
 - Best with Qwen-family instruct models (Qwen2.5/3/3.5). Small models make mistakes: use git in the folder and review changes.
 - LiteRT-LM models cannot use the folder tools.
+
+## Working in the background, notes and resume
+- While the AI is working, a notification ("LocalMind is working") keeps the task alive with the screen off or the app closed. Stop it with the ■ button or the notification's Stop button.
+- In project-folder mode the AI keeps short notes (`save_notes`) of its goal and progress. Notes and the chat are saved on the device.
+- If the model is unloaded or the app is restarted mid-task, the app reloads the model and continues from where it left off. It gives up on auto-resume after two unexpected stops in a row.
+- The task never stops by itself, except when the AI repeats the exact same step 12 times in a row.
+- For long runs allow notifications and set battery use for LocalMind to "Unrestricted".
+
+## Pictures
+In project-folder mode the AI can draw PNG images and animated GIFs from simple shape/text commands (`draw_image`). This is programmatic art (logos, charts, sprites, simple animations), not photo-realistic AI images or video.
+
+## Very large models
+Model files are memory-mapped and, when the file is bigger than half of RAM, read from storage only as parts are needed (no whole-file prefetch). This works for mixture-of-experts models; a dense model larger than RAM is extremely slow.
+
+## Apps and programs (APK, EXE, ...)
+The phone cannot compile them. The AI writes the full source project plus a GitHub Actions workflow; push the folder to GitHub to get the built file.

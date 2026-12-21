@@ -38,6 +38,9 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(llama)
 
+# Route llama.cpp's posix_madvise calls through localmind_madvise (defined in llama_jni.cpp).
+target_compile_definitions(llama PRIVATE posix_madvise=localmind_madvise)
+
 add_library(localmind_llama SHARED llama_jni.cpp)
 target_link_libraries(localmind_llama PRIVATE llama ggml android log)
 target_link_options(localmind_llama PRIVATE -Wl,-z,max-page-size=16384)

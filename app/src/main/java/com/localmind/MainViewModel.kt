@@ -4,8 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import com.localmind.core.AIEngine
 import com.localmind.core.EngineKind
 import com.localmind.core.FolderTools
@@ -16,12 +14,16 @@ import com.localmind.core.ToolCall
 import com.localmind.core.ToolCalls
 import com.localmind.core.WebSearch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,11 +68,18 @@ data class UiState(
     val notice: String? = null,
 )
 
-class MainViewModel(private val app: Application) : AndroidViewModel(app) {
+/**
+ * The app's brain. It lives in the Application (see LocalMindApp), not in an Activity, so a
+ * running task keeps going when the screen closes, and resumes after the process is restarted.
+ */
+class MainViewModel(private val app: Application) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val store = ModelStore(app)
     private val prefs = app.getSharedPreferences("localmind", Context.MODE_PRIVATE)
     private val chatFile = File(app.filesDir, "chat.json")
+    private val notesFile = File(app.filesDir, "notes.md")
 
     // Engines are created on demand so unused native libraries are never loaded.
     private val engines = mutableMapOf<EngineKind, AIEngine>()
@@ -81,8 +90,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private var idleJob: Job? = null
 
     private var folderTools: FolderTools? = null
-    private var toolRounds = 0
     @Volatile private var stopRequested = false
+    private var resumePending = false
+    private var lastCallSig = ""
+    private var repeatCount = 0
 
     private val _state = MutableStateFlow(
         UiState(
@@ -96,8 +107,34 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private var nextId = (_state.value.messages.maxOfOrNull { it.id } ?: -1L) + 1
 
     init {
+        // Read this before the work-state watcher below clears it.
+        val wasWorking = prefs.getBoolean("resume", false)
         restoreFolder()
         refreshModels()
+
+        // Background keep-alive and "resume after restart" follow the generating flag.
+        scope.launch {
+            _state.map { it.generating }.distinctUntilChanged().collect { working ->
+                prefs.edit().putBoolean("resume", working).apply()
+                try {
+                    if (working) KeepAliveService.start(app) else KeepAliveService.stop(app)
+                } catch (e: Exception) {
+                    // The task still runs; it just may not survive the app being closed.
+                }
+            }
+        }
+
+        if (wasWorking && _state.value.messages.isNotEmpty() && _state.value.modelName != null) {
+            val tries = prefs.getInt("resumeTries", 0)
+            if (tries >= 2) {
+                prefs.edit().putInt("resumeTries", 0).apply()
+                notice("The last task stopped unexpectedly twice, so I did not resume it automatically.")
+            } else {
+                prefs.edit().putInt("resumeTries", tries + 1).apply()
+                resumePending = true
+                _state.update { it.copy(screen = Screen.Chat, notice = "Resuming your task where it left off…") }
+            }
+        }
     }
 
     private fun createEngine(kind: EngineKind): AIEngine = when (kind) {
@@ -127,7 +164,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---- chat history on disk ----------------------------------------------
+    // ---- chat history and notes on disk ---------------------------------------
 
     private fun loadChat(): List<Msg> = try {
         if (!chatFile.exists()) {
@@ -152,7 +189,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun saveChat() {
         val msgs = _state.value.messages.filter { it.text.isNotBlank() }
-        viewModelScope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO) {
             try {
                 val arr = JSONArray()
                 for (m in msgs) {
@@ -170,6 +207,17 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 // Saving history is best-effort.
             }
         }
+    }
+
+    private fun loadNotes(): String = try {
+        if (notesFile.exists()) notesFile.readText().take(2500) else ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun saveNotes(text: String): FolderTools.Outcome {
+        notesFile.writeText(text.take(4000))
+        return FolderTools.Outcome("OK: notes saved (${text.length} characters)", "✓ notes saved")
     }
 
     // ---- project folder -----------------------------------------------------
@@ -231,11 +279,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val base = "You are LocalMind, a helpful assistant running privately on the user's phone. " +
             "Answer accurately and concisely. If you are not sure, say so instead of guessing."
         val tools = folderTools
-        return if (tools != null && currentKind == EngineKind.LLAMA_CPP) {
-            base + "\n\n" + FolderTools.instructions(tools.rootName)
-        } else {
-            base
-        }
+        if (tools == null || currentKind != EngineKind.LLAMA_CPP) return base
+        val notes = loadNotes()
+        val notesPart = if (notes.isBlank()) "" else "\n\nYour saved notes from earlier (continue from them):\n$notes"
+        return base + "\n\n" + FolderTools.instructions(tools.rootName) + notesPart
     }
 
     // ---- app visibility -----------------------------------------------------
@@ -245,7 +292,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         foreground = false
         saveChat()
         idleJob?.cancel()
-        idleJob = viewModelScope.launch {
+        idleJob = scope.launch {
             delay(IDLE_UNLOAD_MS)
             val s = _state.value
             if (!foreground && !busy(s) && s.ready) {
@@ -296,7 +343,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun importModel(uri: Uri) {
         val s = _state.value
         if (busy(s)) return
-        viewModelScope.launch {
+        scope.launch {
             unloadAll()
             _state.update {
                 it.copy(importProgress = 0, ready = false, loadError = null, notice = null)
@@ -355,7 +402,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(loading = true, loadError = null) }
         val earlier = s.messages
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val engine = engines.getOrPut(kind) { createEngine(kind) }
                 engines.forEach { (k, e) -> if (k != kind) e.unload() }
@@ -364,11 +411,16 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 engine.seedHistory(earlier)
                 engine.load(file.absolutePath)
                 _state.update { it.copy(ready = true, loading = false, canStop = engine.canStop) }
+                if (resumePending) {
+                    resumePending = false
+                    resumeWork()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 current = null
                 currentKind = null
+                resumePending = false
                 _state.update { it.copy(loading = false, ready = false, loadError = friendly(t, kind)) }
             }
         }
@@ -397,7 +449,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty() || !s.ready || s.generating || engine == null) return
 
         stopRequested = false
-        toolRounds = 0
+        lastCallSig = ""
+        repeatCount = 0
         val userMsg = Msg(nextId++, true, clean)
         val history = s.messages + userMsg
         val web = s.webEnabled
@@ -410,7 +463,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             )
         }
 
-        viewModelScope.launch {
+        scope.launch {
             var input = history
             if (web) {
                 val results = try {
@@ -459,7 +512,21 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         val input = _state.value.messages
         _state.update { it.copy(messages = it.messages + Msg(nextId++, false, ""), generating = true) }
-        viewModelScope.launch { startEngine(engine, input) }
+        scope.launch { startEngine(engine, input) }
+    }
+
+    /** After a restart or reload: carry on with the interrupted task. */
+    private fun resumeWork() {
+        stopRequested = false
+        val msg = Msg(
+            nextId++, true,
+            "Continue the task from where you left off. Check your saved notes and the project files, then carry on until it is finished.",
+            tool = true,
+            note = "↻ Resumed after an interruption",
+        )
+        _state.update { it.copy(messages = it.messages + msg, notice = null) }
+        saveChat()
+        continueGeneration()
     }
 
     fun stop() {
@@ -471,7 +538,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun newChat() {
         if (_state.value.generating) return
         current?.reset()
-        toolRounds = 0
+        lastCallSig = ""
+        repeatCount = 0
         _state.update { it.copy(messages = emptyList()) }
         saveChat()
     }
@@ -500,8 +568,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val canRunTools = folderActive() && !stopRequested
         val calls = if (canRunTools) ToolCalls.parse(replyText) else emptyList()
         val cutOff = canRunTools && calls.isEmpty() && ToolCalls.visible(replyText).contains("<tool_call>")
-        val wantsTools = calls.isNotEmpty() || cutOff
-        val proceed = wantsTools && toolRounds < MAX_TOOL_ROUNDS
+        val proceed = calls.isNotEmpty() || cutOff
 
         _state.update { s ->
             val l = s.messages.lastOrNull()
@@ -510,15 +577,17 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 generating = proceed,
                 searching = false,
                 messages = if (empty) s.messages.dropLast(1) else s.messages,
-                notice = when {
-                    wantsTools && !proceed -> "Stopped after $MAX_TOOL_ROUNDS tool rounds. Tell me to continue if needed."
-                    empty && !wantsTools -> "The model returned an empty reply. Try rephrasing."
-                    else -> s.notice
-                },
+                notice = if (empty && !proceed) "The model returned an empty reply. Try rephrasing." else s.notice,
             )
         }
         saveChat()
-        if (proceed) runTools(calls, cutOff) else toolRounds = 0
+        if (proceed) {
+            runTools(calls, cutOff)
+        } else {
+            lastCallSig = ""
+            repeatCount = 0
+            prefs.edit().putInt("resumeTries", 0).apply()
+        }
     }
 
     private fun runTools(calls: List<ToolCall>, cutOff: Boolean) {
@@ -527,9 +596,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(generating = false) }
             return
         }
-        toolRounds++
-        viewModelScope.launch {
-            val outcomes = withContext(Dispatchers.IO) { calls.map { tools.execute(it) } }
+        scope.launch {
+            val outcomes = withContext(Dispatchers.IO) {
+                calls.map { c -> if (c.name == "save_notes") saveNotes(c.args["text"] ?: "") else tools.execute(c) }
+            }
             val outputs = ArrayList<String>()
             val notes = ArrayList<String>()
             for (o in outcomes) {
@@ -543,12 +613,29 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 )
                 notes.add("✗ tool call was cut off (too long)")
             }
+
+            // Guard against endless identical steps (the only time the app stops by itself).
+            val sig = calls.joinToString("|") { it.name + it.args.toString() }
+            if (sig.isNotEmpty() && sig == lastCallSig) repeatCount++ else {
+                repeatCount = 0
+                lastCallSig = sig
+            }
+            if (repeatCount >= 3) {
+                outputs.add(
+                    "Warning: you have made this exact call ${repeatCount + 1} times in a row. " +
+                        "It is not getting anywhere. Try a different approach, or finish and tell the user what is blocking you."
+                )
+            }
+            if (repeatCount >= 12) {
+                stopRequested = true
+                notice("Stopped: the AI repeated the same step 12 times in a row.")
+            }
+
             val body = outputs.joinToString("\n") { "<tool_response>\n$it\n</tool_response>" }
             val toolMsg = Msg(nextId++, true, body, tool = true, note = notes.joinToString("\n"))
             _state.update { it.copy(messages = it.messages + toolMsg) }
             saveChat()
             if (stopRequested) {
-                toolRounds = 0
                 _state.update { it.copy(generating = false) }
             } else {
                 continueGeneration()
@@ -557,7 +644,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun failGeneration(message: String) {
-        toolRounds = 0
         _state.update { s ->
             val last = s.messages.lastOrNull()
             val empty = last != null && !last.fromUser && last.text.isBlank()
@@ -571,13 +657,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         saveChat()
     }
 
-    override fun onCleared() {
-        unloadAll()
-    }
-
     companion object {
-        /** How long the model stays in RAM after you leave the app. */
+        /** How long the model stays in RAM after you leave the app while idle. */
         private const val IDLE_UNLOAD_MS = 10 * 60 * 1000L
-        private const val MAX_TOOL_ROUNDS = 25
     }
 }

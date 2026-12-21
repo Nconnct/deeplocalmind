@@ -30,9 +30,10 @@ class FolderTools(context: Context, treeUri: Uri) {
                 "delete_file" -> deleteFile(need(a, "path"))
                 "make_dir" -> makeDir(need(a, "path"))
                 "search" -> search(need(a, "text"), a["path"] ?: ".")
+                "draw_image" -> drawImage(need(a, "path"), need(a, "drawing"), a["fps"]?.trim()?.toIntOrNull() ?: 8)
                 else -> fail(
                     call.name,
-                    "Unknown tool '${call.name}'. Available: list_files, read_file, write_file, edit_file, delete_file, make_dir, search."
+                    "Unknown tool '${call.name}'. Available: list_files, read_file, write_file, edit_file, delete_file, make_dir, search, draw_image, save_notes."
                 )
             }
         } catch (e: Exception) {
@@ -86,6 +87,26 @@ class FolderTools(context: Context, treeUri: Uri) {
     }
 
     private fun writeFile(path: String, content: String): Outcome {
+        store(path, content.toByteArray(Charsets.UTF_8))
+        val lines = content.count { it == '\n' } + 1
+        return Outcome("OK: wrote $path ($lines lines, ${content.length} characters)", "✓ wrote $path ($lines lines)")
+    }
+
+    private fun drawImage(path: String, drawing: String, fps: Int): Outcome {
+        val lower = path.lowercase()
+        if (!lower.endsWith(".png") && !lower.endsWith(".gif")) {
+            throw IllegalArgumentException("path must end in .png or .gif")
+        }
+        val r = ImageRenderer.render(drawing, lower.endsWith(".gif"), fps)
+        store(path, r.bytes)
+        return Outcome(
+            "OK: saved $path (${r.width}x${r.height}, ${r.frames} frame(s), ${r.bytes.size} bytes)",
+            "✓ drew $path (${r.frames} frame(s))",
+        )
+    }
+
+    /** Creates or overwrites a file (parent folders included), keeping a backup of the old one. */
+    private fun store(path: String, bytes: ByteArray) {
         val parts = segments(path)
         if (parts.isEmpty()) throw IllegalArgumentException("Empty path")
         val dir = ensureDir(parts.dropLast(1))
@@ -98,9 +119,8 @@ class FolderTools(context: Context, treeUri: Uri) {
         } else {
             dir.createFile("application/octet-stream", name) ?: throw IOException("Cannot create $path")
         }
-        writeText(target, content)
-        val lines = content.count { it == '\n' } + 1
-        return Outcome("OK: wrote $path ($lines lines, ${content.length} characters)", "✓ wrote $path ($lines lines)")
+        val out = resolver.openOutputStream(target.uri, "wt") ?: throw IOException("Cannot write $path")
+        out.use { it.write(bytes) }
     }
 
     private fun editFile(path: String, old: String, new: String): Outcome {
@@ -281,8 +301,13 @@ Tools:
 - delete_file(path): delete a file or folder. A copy is kept in .localmind_trash.
 - make_dir(path): create a folder.
 - search(text, path): find text in the files under path.
+- draw_image(path, drawing, fps): make a PNG or an animated GIF (path ends in .png or .gif). drawing has one command per line:
+  size W H (first line, at most 1024), bg COLOR, rect X Y W H COLOR [RADIUS], oval X Y W H COLOR, circle CX CY R COLOR, line X1 Y1 X2 Y2 COLOR WIDTH, poly COLOR X1 Y1 X2 Y2 X3 Y3 ..., text X Y SIZE COLOR the text, frame (starts the next animation frame; every frame must draw everything). COLOR is #RRGGBB.
+- save_notes(text): save your goal, plan and progress (short). Your notes come back if the app is restarted, so update them after each milestone.
 
-Rules: paths are relative to the project root and use forward slashes. Look before you change anything: list_files first, then read_file. For small changes use edit_file instead of rewriting the whole file. Make one tool call at a time. Never claim you changed a file unless the tool result says OK. When the task is finished, reply with a short summary and no tool call.
+Rules: paths are relative to the project root and use forward slashes. Look before you change anything: list_files first, then read_file. For small changes use edit_file instead of rewriting the whole file. Make one tool call at a time. Never claim you changed a file unless the tool result says OK.
+Work on your own until the whole task is finished; do not stop to ask for confirmation unless something is truly unclear. Break big jobs into steps and keep your notes up to date. When everything is done, reply with a short summary and no tool call.
+You cannot run or compile programs on this phone. For an app or program (APK, EXE, website, and so on), write the complete source project plus a GitHub Actions workflow in .github/workflows that builds the result, and tell the user to push the folder to GitHub to get the build.
 """.trim()
     }
 }
