@@ -12,7 +12,7 @@ object NativeLlama {
     }
 
     /** Returns a handle, or 0 if the model could not be loaded. */
-    external fun nativeLoad(path: String, nCtx: Int, nThreads: Int): Long
+    external fun nativeLoad(path: String, nCtx: Int, nThreads: Int, nBatch: Int): Long
 
     /** Returns the number of generated tokens, or a negative error code. */
     external fun nativeGenerate(

@@ -15,8 +15,11 @@ A small Android chat app that runs LLMs on your phone, with an optional web-sear
 Several models can be imported. Use **Manage models** on the home screen to switch or delete.
 Chat templates are picked from the file name (Gemma, Qwen/SmolLM, Llama 3, Phi-3); other GGUF models use a plain prompt, which works best with instruct models.
 
+## Settings menu (⋮)
+Web access, Think and Project folder live in the ⋮ menu (top right of the home and chat screens).
+
 ## Web access
-The **Web access** switch (home screen and chat header) controls all network use.
+The **Web access** switch controls all network use.
 - **Off**: the app makes no network requests.
 - **On**: each message first runs a keyless web search (Google News for news questions, otherwise DuckDuckGo, with Bing and Wikipedia as fallbacks). The current date and time are also added to the prompt. The top results are added to the prompt and the sources are shown under the answer.
 
@@ -33,7 +36,7 @@ Small models cannot call tools reliably, so the app searches for them rather tha
 - `core/AIEngine.kt`: engine interface and file-type routing
 - `core/LiteRtLmEngine.kt`, `NativeLlamaEngine.kt` + `NativeLlama.kt` + `app/src/main/cpp/`: the two backends (GGUF runs on llama.cpp, downloaded and compiled at build time)
 - `core/WebSearch.kt`: search and prompt building
-- `core/PromptBuilder.kt`, `core/ModelStore.kt`
+- `core/PromptBuilder.kt`, `core/ModelStore.kt`, `core/ToolCalls.kt` + `core/FolderTools.kt` (project folder tools)
 - `MainViewModel.kt`, `MainActivity.kt`, `ui/`
 
 ## Big models on a small phone
@@ -44,3 +47,9 @@ Small models cannot call tools reliably, so the app searches for them rather tha
 
 ## Thinking
 The **Think** switch (chat screen) turns on reasoning for Qwen3-family models. The reasoning appears in a collapsible "Thought process" block, separate from the answer. Off by default because it is much slower.
+
+## Project folder (AI file access)
+Menu → **Project folder…** and pick a folder. With a GGUF model loaded, the AI can list, read, search, create, edit and delete files in that folder (and only that folder) by calling tools. Each step shows as a 🛠 line in the chat; press ■ to stop.
+- Deleted or overwritten files are first copied into `.localmind_trash` inside the folder.
+- Best with Qwen-family instruct models (Qwen2.5/3/3.5). Small models make mistakes: use git in the folder and review changes.
+- LiteRT-LM models cannot use the folder tools.

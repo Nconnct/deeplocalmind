@@ -53,6 +53,9 @@ fun App(vm: MainViewModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importModel(uri)
     }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.setFolder(uri)
+    }
 
     // Load the model when the chat opens.
     LaunchedEffect(state.screen, state.ready, state.loading, state.loadError, state.modelName) {
@@ -83,6 +86,9 @@ fun App(vm: MainViewModel) {
                 onImport = { picker.launch(arrayOf("*/*")) },
                 onStart = vm::openChat,
                 onToggleWeb = vm::toggleWeb,
+                onToggleThink = vm::toggleThink,
+                onPickFolder = { folderPicker.launch(null) },
+                onClearFolder = vm::clearFolder,
                 onSelectModel = vm::selectModel,
                 onDeleteModel = vm::deleteModel,
             )
@@ -92,7 +98,10 @@ fun App(vm: MainViewModel) {
                 onNew = vm::newChat,
                 onToggleWeb = vm::toggleWeb,
                 onToggleThink = vm::toggleThink,
+                onPickFolder = { folderPicker.launch(null) },
+                onClearFolder = vm::clearFolder,
                 onSend = vm::send,
+                onStop = vm::stop,
                 onRetry = vm::retryLoad,
             )
         }

@@ -25,6 +25,7 @@ object PromptBuilder {
         charBudget: Int,
         modelName: String = "",
         think: Boolean = false,
+        system: String = "",
     ): String {
         val qwen3 = "qwen3" in modelName.lowercase()
         val picked = ArrayDeque<Msg>()
@@ -43,10 +44,25 @@ object PromptBuilder {
         while (picked.isNotEmpty() && !picked.first.fromUser) picked.removeFirst()
 
         val sb = StringBuilder()
-        val items = picked.toList()
-        for (m in items) {
+        if (system.isNotBlank()) {
+            when (template) {
+                Template.CHATML -> sb.append("<|im_start|>system\n").append(system).append("<|im_end|>\n")
+                Template.LLAMA3 ->
+                    sb.append("<|start_header_id|>system<|end_header_id|>\n\n").append(system).append("<|eot_id|>")
+                Template.PHI3 -> sb.append("<|system|>\n").append(system).append("<|end|>\n")
+                Template.PLAIN -> sb.append(system).append("\n\n")
+                Template.GEMMA -> {} // no system role: merged into the first user turn below
+            }
+        }
+
+        var firstUser = true
+        for (m in picked.toList()) {
             var text = m.text.trim()
             if (!m.fromUser) text = stripThink(text)
+            if (m.fromUser) {
+                if (template == Template.GEMMA && firstUser && system.isNotBlank()) text = system + "\n\n" + text
+                firstUser = false
+            }
             when (template) {
                 Template.GEMMA ->
                     sb.append("<start_of_turn>").append(if (m.fromUser) "user" else "model")

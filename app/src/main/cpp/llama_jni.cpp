@@ -61,7 +61,7 @@ size_t complete_utf8_len(const std::string& s) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpath, jint nCtx,
-                                               jint nThreads) {
+                                               jint nThreads, jint nBatch) {
     {
         std::lock_guard<std::mutex> lk(g_logMutex);
         g_lastError.clear();
@@ -85,8 +85,8 @@ Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpa
 
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = static_cast<uint32_t>(nCtx);
-    cp.n_batch = 256;
-    cp.n_ubatch = 256;
+    cp.n_batch = static_cast<uint32_t>(nBatch);
+    cp.n_ubatch = static_cast<uint32_t>(nBatch);
     cp.n_threads = nThreads;
     cp.n_threads_batch = nThreads;
     llama_context* ctx = llama_init_from_model(model, cp);
@@ -100,6 +100,7 @@ Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpa
     h->ctx = ctx;
     h->vocab = llama_model_get_vocab(model);
     h->nCtx = static_cast<int>(llama_n_ctx(ctx));
+    h->nBatch = nBatch;
     return static_cast<jlong>(reinterpret_cast<intptr_t>(h));
 }
 

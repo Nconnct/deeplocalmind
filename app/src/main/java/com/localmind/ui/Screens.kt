@@ -23,6 +23,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,6 +42,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +52,73 @@ import com.localmind.ModelInfo
 import com.localmind.Msg
 import com.localmind.UiState
 import com.localmind.core.EngineKind
+import com.localmind.core.ToolCalls
+
+/** The "⋮" menu: web access, thinking, project folder (and New chat inside a chat). */
+@Composable
+private fun SettingsMenu(
+    state: UiState,
+    onToggleWeb: () -> Unit,
+    onToggleThink: () -> Unit,
+    onPickFolder: () -> Unit,
+    onClearFolder: () -> Unit,
+    onNew: (() -> Unit)? = null,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text("⋮", fontSize = 24.sp, color = MaterialTheme.colorScheme.onBackground)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Web access") },
+                onClick = onToggleWeb,
+                trailingIcon = { Switch(checked = state.webEnabled, onCheckedChange = { onToggleWeb() }) },
+            )
+            DropdownMenuItem(
+                text = { Text("Think") },
+                onClick = onToggleThink,
+                trailingIcon = { Switch(checked = state.thinkEnabled, onCheckedChange = { onToggleThink() }) },
+            )
+            HorizontalDivider()
+            if (state.folderName == null) {
+                DropdownMenuItem(
+                    text = { Text("Project folder…") },
+                    onClick = {
+                        open = false
+                        onPickFolder()
+                    },
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text("Folder: ${state.folderName} (change)") },
+                    onClick = {
+                        open = false
+                        onPickFolder()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Stop folder access") },
+                    onClick = {
+                        open = false
+                        onClearFolder()
+                    },
+                )
+            }
+            if (onNew != null) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("New chat") },
+                    enabled = !state.generating && state.messages.isNotEmpty(),
+                    onClick = {
+                        open = false
+                        onNew()
+                    },
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun HomeScreen(
@@ -55,6 +126,9 @@ fun HomeScreen(
     onImport: () -> Unit,
     onStart: () -> Unit,
     onToggleWeb: () -> Unit,
+    onToggleThink: () -> Unit,
+    onPickFolder: () -> Unit,
+    onClearFolder: () -> Unit,
     onSelectModel: (String) -> Unit,
     onDeleteModel: (String) -> Unit,
 ) {
@@ -63,111 +137,110 @@ fun HomeScreen(
     val busy = progress != null
     var showModels by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            "LocalMind",
-            fontSize = 38.sp,
-            fontWeight = FontWeight.Light,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Private AI that runs on your phone",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(36.dp))
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Column(Modifier.padding(18.dp)) {
-                when {
-                    progress != null -> {
-                        Text("Importing model… $progress%", fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            progress = { progress / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+            Text(
+                "LocalMind",
+                fontSize = 38.sp,
+                fontWeight = FontWeight.Light,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Private AI that runs on your phone",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(36.dp))
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    when {
+                        progress != null -> {
+                            Text("Importing model… $progress%", fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(12.dp))
+                            LinearProgressIndicator(
+                                progress = { progress / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        name != null -> {
+                            Text(
+                                name,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "${EngineKind.labelFor(name)} · ${state.modelSizeMb} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        else -> {
+                            Text("No model yet", fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Import a .gguf or .litertlm model to begin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    name != null -> {
-                        Text(
-                            name,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "${EngineKind.labelFor(name)} · ${state.modelSizeMb} MB",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    else -> {
-                        Text("No model yet", fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Import a .gguf or .litertlm model to begin.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                }
+            }
+
+            val status = statusLine(state)
+            if (status.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    status,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            Button(
+                onClick = onStart,
+                enabled = name != null && !busy,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Text(if (state.messages.isEmpty()) "Start chat" else "Continue chat")
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onImport,
+                enabled = !busy,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Text("Import model")
+            }
+            if (state.models.isNotEmpty() && !busy) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = { showModels = true }) {
+                    Text(
+                        "Manage models (${state.models.size})",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Web access", fontWeight = FontWeight.Medium)
-                Text(
-                    if (state.webEnabled) "On · answers use live web search" else "Off · fully offline",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = state.webEnabled, onCheckedChange = { onToggleWeb() })
-        }
-
-        Spacer(Modifier.height(20.dp))
-
-        Button(
-            onClick = onStart,
-            enabled = name != null && !busy,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) {
-            Text(if (state.messages.isEmpty()) "Start chat" else "Continue chat")
-        }
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onImport,
-            enabled = !busy,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) {
-            Text("Import model")
-        }
-        if (state.models.isNotEmpty() && !busy) {
-            Spacer(Modifier.height(4.dp))
-            TextButton(onClick = { showModels = true }) {
-                Text(
-                    "Manage models (${state.models.size})",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        Row(Modifier.align(Alignment.TopEnd).padding(end = 4.dp, top = 4.dp)) {
+            SettingsMenu(state, onToggleWeb, onToggleThink, onPickFolder, onClearFolder)
         }
     }
 
@@ -180,6 +253,15 @@ fun HomeScreen(
             onDismiss = { showModels = false },
         )
     }
+}
+
+/** A short line showing which options are on, since they now live in the menu. */
+private fun statusLine(state: UiState): String {
+    val parts = ArrayList<String>()
+    if (state.webEnabled) parts.add("Web on")
+    if (state.thinkEnabled) parts.add("Think on")
+    if (state.folderName != null) parts.add("Folder: ${state.folderName}")
+    return parts.joinToString("  ·  ")
 }
 
 @Composable
@@ -240,12 +322,17 @@ fun ChatScreen(
     onNew: () -> Unit,
     onToggleWeb: () -> Unit,
     onToggleThink: () -> Unit,
+    onPickFolder: () -> Unit,
+    onClearFolder: () -> Unit,
     onSend: (String) -> Unit,
+    onStop: () -> Unit,
     onRetry: () -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     val lastId = state.messages.lastOrNull()?.id
-    val startsInThink = state.thinkEnabled && state.modelName?.lowercase()?.contains("qwen3") == true
+    val lower = state.modelName?.lowercase() ?: ""
+    val reasoningModel = listOf("qwen3", "qwq", "deepseek", "r1").any { it in lower }
+    val startsInThink = state.thinkEnabled && reasoningModel
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(
@@ -254,30 +341,16 @@ fun ChatScreen(
         ) {
             TextButton(onClick = onBack) { Text("← Home") }
             Spacer(Modifier.weight(1f))
-            TextButton(
-                onClick = onNew,
-                enabled = !state.generating && state.messages.isNotEmpty(),
-            ) { Text("New chat") }
+            SettingsMenu(state, onToggleWeb, onToggleThink, onPickFolder, onClearFolder, onNew)
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        val status = statusLine(state)
+        if (status.isNotEmpty()) {
             Text(
-                "Web",
-                style = MaterialTheme.typography.labelLarge,
+                status,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
-            Spacer(Modifier.width(6.dp))
-            Switch(checked = state.webEnabled, onCheckedChange = { onToggleWeb() })
-            Spacer(Modifier.width(20.dp))
-            Text(
-                "Think",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(6.dp))
-            Switch(checked = state.thinkEnabled, onCheckedChange = { onToggleThink() })
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -315,7 +388,8 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        if (state.webEnabled) "Ask anything.\nWeb search is on."
+                        if (state.folderName != null) "Ask anything, or describe what to build.\nThe AI can work in your project folder."
+                        else if (state.webEnabled) "Ask anything.\nWeb search is on."
                         else "Ask anything.\nEverything stays on your device.",
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -329,14 +403,18 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(state.messages.asReversed(), key = { it.id }) { m ->
-                        val streaming = state.generating && m.id == lastId
-                        val waiting = streaming && m.text.isEmpty()
-                        Bubble(
-                            m,
-                            waitingLabel = if (waiting) (if (state.searching) "Searching the web…" else "…") else null,
-                            streaming = streaming,
-                            startsInThink = startsInThink,
-                        )
+                        if (m.tool) {
+                            ToolNote(m)
+                        } else {
+                            val streaming = state.generating && m.id == lastId
+                            val waiting = streaming && m.text.isEmpty()
+                            Bubble(
+                                m,
+                                waitingLabel = if (waiting) (if (state.searching) "Searching the web…" else "…") else null,
+                                streaming = streaming,
+                                startsInThink = startsInThink,
+                            )
+                        }
                     }
                 }
             }
@@ -356,17 +434,28 @@ fun ChatScreen(
                 shape = RoundedCornerShape(24.dp),
             )
             Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                    onSend(input)
-                    input = ""
-                },
-                enabled = state.ready && !state.generating && input.isNotBlank(),
-                shape = CircleShape,
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.size(52.dp),
-            ) {
-                Text(if (state.generating) "…" else "↑", fontSize = 20.sp)
+            if (state.generating && state.canStop) {
+                Button(
+                    onClick = onStop,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    Text("■", fontSize = 18.sp)
+                }
+            } else {
+                Button(
+                    onClick = {
+                        onSend(input)
+                        input = ""
+                    },
+                    enabled = state.ready && !state.generating && input.isNotBlank(),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    Text(if (state.generating) "…" else "↑", fontSize = 20.sp)
+                }
             }
         }
     }
@@ -387,6 +476,16 @@ private fun splitThinking(text: String, startsInThink: Boolean, streaming: Boole
         startsInThink && streaming -> Split(text.trim(), "")
         else -> Split(null, text)
     }
+}
+
+@Composable
+private fun ToolNote(m: Msg) {
+    Text(
+        (m.note ?: "tool result").lines().joinToString("\n") { "🛠 $it" },
+        style = MaterialTheme.typography.labelSmall,
+        fontFamily = FontFamily.Monospace,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -412,6 +511,9 @@ private fun Bubble(m: Msg, waitingLabel: String?, streaming: Boolean, startsInTh
     var open by remember(m.id) { mutableStateOf(false) }
     val thinkingNow = parts.thinking != null && parts.answer.isEmpty() && streaming
     val thinkingText = parts.thinking
+    val shown = ToolCalls.display(parts.answer)
+    val answerText = shown.first
+    val toolLabels = shown.second
 
     Column {
         if (waitingLabel != null) {
@@ -423,14 +525,14 @@ private fun Bubble(m: Msg, waitingLabel: String?, streaming: Boolean, startsInTh
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        if (thinkingNow) "Thinking…" else "Thought process",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (thinkingNow) "Reasoning…" else "Reasoning",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         if (open || thinkingNow) "▾" else "▸",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
                 if (open || thinkingNow) {
@@ -449,14 +551,23 @@ private fun Bubble(m: Msg, waitingLabel: String?, streaming: Boolean, startsInTh
                     Spacer(Modifier.height(8.dp))
                 }
             }
-            if (parts.answer.isNotEmpty()) {
+            if (answerText.isNotEmpty()) {
                 SelectionContainer {
                     Text(
-                        parts.answer,
+                        answerText,
                         color = MaterialTheme.colorScheme.onBackground,
                         lineHeight = 22.sp,
                     )
                 }
+            }
+            for (label in toolLabels) {
+                Text(
+                    "🛠 $label",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
             val src = m.sources
             if (src != null && !thinkingNow) {

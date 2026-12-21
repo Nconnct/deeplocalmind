@@ -26,13 +26,16 @@ interface AIEngine {
     /** How many characters of chat history may be sent per request. */
     val historyCharBudget: Int
 
+    /** True if [stopGeneration] can interrupt a running reply. */
+    val canStop: Boolean get() = false
+
     fun isLoaded(): Boolean
 
     /** Loads a model file. Throws on failure. */
     suspend fun load(modelPath: String)
 
     /**
-     * Starts streaming generation. The last item of [history] is the user turn to answer.
+     * Starts streaming generation. The last item of [history] is the turn to answer.
      * Callbacks may arrive on a background thread.
      */
     fun generate(
@@ -41,6 +44,12 @@ interface AIEngine {
         onDone: () -> Unit,
         onError: (String) -> Unit,
     )
+
+    /** Interrupts a running reply; onDone is still called. */
+    fun stopGeneration() {}
+
+    /** Instructions placed at the start of every prompt (engines without their own memory). */
+    fun setSystemPrompt(text: String) {}
 
     /** Turn the model's "thinking" mode on or off (engines that support it). */
     fun setThinking(enabled: Boolean) {}

@@ -18,10 +18,12 @@ class NativeLlamaEngine : AIEngine {
     private val lock = Any()
     @Volatile private var handle = 0L
     @Volatile private var think = false
+    @Volatile private var system = ""
     private var modelName = ""
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    override val historyCharBudget: Int = 6000
+    override val historyCharBudget: Int = 12000
+    override val canStop: Boolean = true
 
     override fun isLoaded(): Boolean = handle != 0L
 
@@ -29,12 +31,21 @@ class NativeLlamaEngine : AIEngine {
         think = enabled
     }
 
+    override fun setSystemPrompt(text: String) {
+        system = text
+    }
+
+    override fun stopGeneration() {
+        val h = handle
+        if (h != 0L) NativeLlama.nativeStop(h)
+    }
+
     override suspend fun load(modelPath: String) {
         withContext(Dispatchers.Default) {
             unload()
             modelName = File(modelPath).name
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 6)
-            val h = synchronized(lock) { NativeLlama.nativeLoad(modelPath, CONTEXT, threads) }
+            val h = synchronized(lock) { NativeLlama.nativeLoad(modelPath, CONTEXT, threads, BATCH) }
             if (h == 0L) {
                 throw IllegalStateException(
                     "llama.cpp could not load this file. " + NativeLlama.nativeLastError().trim()
@@ -56,9 +67,23 @@ class NativeLlamaEngine : AIEngine {
             return
         }
         val thinkNow = think
+        val sys = system
+        val usingTools = sys.contains("<tool_call>")
         val prompt = PromptBuilder.build(
-            history, PromptBuilder.detect(modelName), historyCharBudget, modelName, thinkNow
+            history, PromptBuilder.detect(modelName), historyCharBudget, modelName, thinkNow, sys
         )
+        // Lower temperature = more reliable answers and tool calls.
+        val temp = when {
+            thinkNow -> 1.0f
+            usingTools -> 0.3f
+            else -> 0.6f
+        }
+        val topP = if (thinkNow) 0.95f else 0.85f
+        val maxNew = when {
+            thinkNow -> 4000
+            usingTools -> 3000
+            else -> 1024
+        }
         scope.launch {
             try {
                 val rc = synchronized(lock) {
@@ -68,17 +93,17 @@ class NativeLlamaEngine : AIEngine {
                         NativeLlama.nativeGenerate(
                             h,
                             prompt.toByteArray(Charsets.UTF_8),
-                            if (thinkNow) MAX_NEW_THINKING else MAX_NEW,
-                            if (thinkNow) 1.0f else 0.7f,
+                            maxNew,
+                            temp,
                             20,
-                            if (thinkNow) 0.95f else 0.8f,
+                            topP,
                             TokenSink { bytes -> onToken(String(bytes, Charsets.UTF_8)) },
                         )
                     }
                 }
                 when {
                     rc >= 0 || rc == -9 -> onDone()
-                    rc == -3 -> onError("The message is too long for the model's context window.")
+                    rc == -3 -> onError("The conversation is too long for the model's context window. Start a new chat.")
                     else -> onError("Generation failed (code $rc). " + NativeLlama.nativeLastError().trim())
                 }
             } catch (t: Throwable) {
@@ -98,8 +123,7 @@ class NativeLlamaEngine : AIEngine {
     }
 
     companion object {
-        const val CONTEXT = 4096
-        const val MAX_NEW = 1024
-        const val MAX_NEW_THINKING = 3000
+        const val CONTEXT = 8192
+        const val BATCH = 512
     }
 }
