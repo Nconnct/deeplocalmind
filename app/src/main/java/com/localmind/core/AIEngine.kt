@@ -57,6 +57,12 @@ interface AIEngine {
     /** Give engines that keep their own chat memory the earlier messages (call before load). */
     fun seedHistory(history: List<Msg>) {}
 
+    /** 0 = normal; higher values use less memory (used after the app was killed mid-task). */
+    fun setSafeLevel(level: Int) {}
+
+    /** Release memory that can be re-read later (called when Android is short of RAM). */
+    fun trimMemory() {}
+
     /** Forget conversation state (engines that keep their own). */
     fun reset() {}
 

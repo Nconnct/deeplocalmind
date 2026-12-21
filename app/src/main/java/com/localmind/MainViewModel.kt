@@ -1,10 +1,12 @@
 package com.localmind
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.localmind.core.AIEngine
+import com.localmind.core.Diagnostics
 import com.localmind.core.EngineKind
 import com.localmind.core.FolderTools
 import com.localmind.core.LiteRtLmEngine
@@ -14,6 +16,7 @@ import com.localmind.core.ToolCall
 import com.localmind.core.ToolCalls
 import com.localmind.core.WebSearch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -74,7 +78,12 @@ data class UiState(
  */
 class MainViewModel(private val app: Application) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // An unexpected error becomes a retry instead of crashing the app.
+    private val errorHandler = CoroutineExceptionHandler { _, t ->
+        Diagnostics.log(app, "Internal error", t)
+        failGeneration("internal error: ${t.javaClass.simpleName} ${t.message ?: ""}".trim())
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + errorHandler)
 
     private val store = ModelStore(app)
     private val prefs = app.getSharedPreferences("localmind", Context.MODE_PRIVATE)
@@ -94,6 +103,7 @@ class MainViewModel(private val app: Application) {
     private var resumePending = false
     private var lastCallSig = ""
     private var repeatCount = 0
+    private var failures = 0
 
     private val _state = MutableStateFlow(
         UiState(
@@ -112,12 +122,19 @@ class MainViewModel(private val app: Application) {
         restoreFolder()
         refreshModels()
 
+        val problem = Diagnostics.lastProblem(app, prefs)
+        if (problem != null) _state.update { it.copy(notice = problem) }
+
         // Background keep-alive and "resume after restart" follow the generating flag.
         scope.launch {
-            _state.map { it.generating }.distinctUntilChanged().collect { working ->
+            _state.map { it.generating }.distinctUntilChanged().drop(1).collect { working ->
                 prefs.edit().putBoolean("resume", working).apply()
                 try {
-                    if (working) KeepAliveService.start(app) else KeepAliveService.stop(app)
+                    if (working) {
+                        if (!KeepAliveService.running) KeepAliveService.start(app)
+                    } else {
+                        KeepAliveService.stop(app)
+                    }
                 } catch (e: Exception) {
                     // The task still runs; it just may not survive the app being closed.
                 }
@@ -126,13 +143,21 @@ class MainViewModel(private val app: Application) {
 
         if (wasWorking && _state.value.messages.isNotEmpty() && _state.value.modelName != null) {
             val tries = prefs.getInt("resumeTries", 0)
-            if (tries >= 2) {
-                prefs.edit().putInt("resumeTries", 0).apply()
-                notice("The last task stopped unexpectedly twice, so I did not resume it automatically.")
+            if (tries >= MAX_RESUMES) {
+                prefs.edit().putInt("resumeTries", 0).putBoolean("resume", false).apply()
+                notice("The task kept stopping unexpectedly, so I did not resume it again. Send a message to continue.")
             } else {
                 prefs.edit().putInt("resumeTries", tries + 1).apply()
                 resumePending = true
-                _state.update { it.copy(screen = Screen.Chat, notice = "Resuming your task where it left off…") }
+                val prior = _state.value.notice
+                _state.update {
+                    it.copy(
+                        screen = Screen.Chat,
+                        notice = (if (prior != null) prior + "\n" else "") + "Resuming your task where it left off…",
+                    )
+                }
+                // Carry on even if no screen is open (the app was restarted in the background).
+                scope.launch(Dispatchers.Main) { load() }
             }
         }
     }
@@ -408,6 +433,7 @@ class MainViewModel(private val app: Application) {
                 engines.forEach { (k, e) -> if (k != kind) e.unload() }
                 current = engine
                 currentKind = kind
+                engine.setSafeLevel(prefs.getInt("resumeTries", 0).coerceAtMost(3))
                 engine.seedHistory(earlier)
                 engine.load(file.absolutePath)
                 _state.update { it.copy(ready = true, loading = false, canStop = engine.canStop) }
@@ -421,7 +447,9 @@ class MainViewModel(private val app: Application) {
                 current = null
                 currentKind = null
                 resumePending = false
-                _state.update { it.copy(loading = false, ready = false, loadError = friendly(t, kind)) }
+                _state.update {
+                    it.copy(loading = false, ready = false, generating = false, loadError = friendly(t, kind))
+                }
             }
         }
     }
@@ -569,6 +597,7 @@ class MainViewModel(private val app: Application) {
         val calls = if (canRunTools) ToolCalls.parse(replyText) else emptyList()
         val cutOff = canRunTools && calls.isEmpty() && ToolCalls.visible(replyText).contains("<tool_call>")
         val proceed = calls.isNotEmpty() || cutOff
+        failures = 0
 
         _state.update { s ->
             val l = s.messages.lastOrNull()
@@ -644,21 +673,51 @@ class MainViewModel(private val app: Application) {
     }
 
     private fun failGeneration(message: String) {
+        failures++
+        val retry = folderActive() && !stopRequested && failures <= MAX_RETRIES
         _state.update { s ->
             val last = s.messages.lastOrNull()
             val empty = last != null && !last.fromUser && last.text.isBlank()
             s.copy(
-                generating = false,
+                generating = retry,
                 searching = false,
                 messages = if (empty) s.messages.dropLast(1) else s.messages,
-                notice = "Generation stopped: $message",
+                notice = if (retry) {
+                    "Hit a problem ($message). Retrying ($failures/$MAX_RETRIES)…"
+                } else {
+                    "Generation stopped: $message"
+                },
             )
         }
         saveChat()
+        if (!retry) return
+        scope.launch {
+            delay(minOf(2000L * failures, 15000L))
+            if (stopRequested) {
+                _state.update { it.copy(generating = false) }
+                return@launch
+            }
+            val engine = current
+            if (engine == null || !engine.isLoaded()) {
+                // The model was unloaded or crashed: reload it and carry on.
+                _state.update { it.copy(ready = false, loading = false) }
+                resumePending = true
+                load()
+            } else {
+                continueGeneration()
+            }
+        }
+    }
+
+    /** Android is short of memory: let the engine give back pages it can re-read later. */
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) current?.trimMemory()
     }
 
     companion object {
         /** How long the model stays in RAM after you leave the app while idle. */
         private const val IDLE_UNLOAD_MS = 10 * 60 * 1000L
+        private const val MAX_RETRIES = 8
+        private const val MAX_RESUMES = 10
     }
 }

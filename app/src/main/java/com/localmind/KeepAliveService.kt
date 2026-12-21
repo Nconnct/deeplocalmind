@@ -23,8 +23,9 @@ class KeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             (application as LocalMindApp).brain.stop()
-            return START_NOT_STICKY
+            return START_STICKY
         }
+        running = true
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
@@ -62,13 +63,17 @@ class KeepAliveService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "localmind:work").apply {
                 setReferenceCounted(false)
-                acquire(4 * 60 * 60 * 1000L)
+                acquire(12 * 60 * 60 * 1000L)
             }
         }
-        return START_NOT_STICKY
+        // Touch the brain: if Android restarted this service after killing the app,
+        // this brings the interrupted task back (see MainViewModel.init).
+        (application as LocalMindApp).brain
+        return START_STICKY
     }
 
     override fun onDestroy() {
+        running = false
         try {
             wakeLock?.release()
         } catch (e: Exception) {
@@ -82,6 +87,9 @@ class KeepAliveService : Service() {
         private const val CHANNEL = "work"
         private const val NOTIFICATION_ID = 7
         private const val ACTION_STOP = "com.localmind.STOP"
+
+        @Volatile var running = false
+            private set
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, KeepAliveService::class.java))

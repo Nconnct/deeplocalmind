@@ -1,6 +1,8 @@
 // Minimal JNI bridge over the llama.cpp C API.
 // Design for big models on small RAM:
 //  - weights are memory-mapped (use_mmap), so the OS pages them in from storage on demand
+//  - for huge files: no weight repacking (it would copy the whole model into RAM), no whole-file
+//    prefetch, and a governor that drops mapped pages again when the process grows too big
 //  - no warm-up pass, so a mixture-of-experts model only touches the experts it routes to
 //  - the KV cache is reused between turns when the new prompt starts with the old one
 #include <jni.h>
@@ -11,6 +13,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -31,6 +35,9 @@ struct Handle {
     std::atomic<bool> stop{false};
     int nCtx = 0;
     int nBatch = 256;
+    bool big = false;           // model file is much bigger than RAM
+    std::string baseName;       // file name, used to find the mapping in /proc/self/maps
+    size_t rssLimit = 0;        // trim mapped model pages above this resident size
 };
 
 // True when the model file is much bigger than RAM. Then we must not ask the kernel to prefetch
@@ -64,6 +71,35 @@ size_t complete_utf8_len(const std::string& s) {
     return n;
 }
 
+size_t rss_bytes() {
+    FILE* f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    long size = 0, resident = 0;
+    if (fscanf(f, "%ld %ld", &size, &resident) != 2) resident = 0;
+    fclose(f);
+    return static_cast<size_t>(resident) * static_cast<size_t>(sysconf(_SC_PAGE_SIZE));
+}
+
+// Drops the mapped model pages from this process. They are read again from storage (or the page
+// cache) when needed, so only the parts in use stay in RAM. Safe because the mapping is read-only.
+void trim_model_pages(const std::string& baseName) {
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (!f) return;
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        if (!strstr(line, baseName.c_str())) continue;
+        unsigned long start = 0, end = 0;
+        if (sscanf(line, "%lx-%lx", &start, &end) == 2 && end > start) {
+            madvise(reinterpret_cast<void*>(start), static_cast<size_t>(end - start), MADV_DONTNEED);
+        }
+    }
+    fclose(f);
+}
+
+void maybe_trim(Handle* h) {
+    if (h->big && rss_bytes() > h->rssLimit) trim_model_pages(h->baseName);
+}
+
 }  // namespace
 
 // llama.cpp's mmap code is compiled with posix_madvise renamed to this function (see CMakeLists.txt).
@@ -74,7 +110,7 @@ extern "C" int localmind_madvise(void* addr, size_t len, int advice) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpath, jint nCtx,
-                                               jint nThreads, jint nBatch) {
+                                               jint nThreads, jint nBatch, jboolean big) {
     {
         std::lock_guard<std::mutex> lk(g_logMutex);
         g_lastError.clear();
@@ -89,19 +125,16 @@ Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpa
     std::string path(cpath);
     env->ReleaseStringUTFChars(jpath, cpath);
 
-    {
-        struct stat st{};
-        const double ram = static_cast<double>(sysconf(_SC_PHYS_PAGES)) * static_cast<double>(sysconf(_SC_PAGE_SIZE));
-        const bool big = stat(path.c_str(), &st) == 0 && static_cast<double>(st.st_size) > ram * 0.5;
-        g_randomAccess = big;
-        LOGI("model file %lld bytes, RAM %.0f bytes, on-demand paging: %s",
-             static_cast<long long>(st.st_size), ram, big ? "yes" : "no");
-    }
+    const double ram = static_cast<double>(sysconf(_SC_PHYS_PAGES)) * static_cast<double>(sysconf(_SC_PAGE_SIZE));
+    g_randomAccess = (big == JNI_TRUE);
+    LOGI("loading %s, big-model mode: %s", path.c_str(), big ? "yes" : "no");
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
     mp.use_mmap = true;
     mp.use_mlock = false;
+    // Weight repacking copies the model into RAM; skip it for models that do not fit.
+    mp.use_extra_bufts = (big != JNI_TRUE);
     llama_model* model = llama_model_load_from_file(path.c_str(), mp);
     if (!model) return 0;
 
@@ -123,6 +156,10 @@ Java_com_localmind_core_NativeLlama_nativeLoad(JNIEnv* env, jobject, jstring jpa
     h->vocab = llama_model_get_vocab(model);
     h->nCtx = static_cast<int>(llama_n_ctx(ctx));
     h->nBatch = nBatch;
+    h->big = (big == JNI_TRUE);
+    const size_t slash = path.find_last_of('/');
+    h->baseName = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    h->rssLimit = static_cast<size_t>(ram * 0.45);
     return static_cast<jlong>(reinterpret_cast<intptr_t>(h));
 }
 
@@ -151,7 +188,7 @@ Java_com_localmind_core_NativeLlama_nativeGenerate(JNIEnv* env, jobject, jlong h
                        static_cast<int32_t>(toks.size()), true, true) < 0) {
         return -1;
     }
-    if (static_cast<int>(toks.size()) + 16 >= h->nCtx) return -3;  // prompt too long
+    if (static_cast<int>(toks.size()) + 64 >= h->nCtx) return -3;  // prompt too long
 
     // --- reuse the KV cache for the shared prefix ---
     llama_memory_t mem = llama_get_memory(h->ctx);
@@ -178,6 +215,7 @@ Java_com_localmind_core_NativeLlama_nativeGenerate(JNIEnv* env, jobject, jlong h
         }
         h->cache.insert(h->cache.end(), toks.begin() + static_cast<long>(i),
                         toks.begin() + static_cast<long>(i) + cnt);
+        maybe_trim(h);
     }
 
     // --- sampler ---
@@ -223,14 +261,15 @@ Java_com_localmind_core_NativeLlama_nativeGenerate(JNIEnv* env, jobject, jlong h
             emit(pending.substr(0, k));
             pending.erase(0, k);
         }
+        generated++;
 
         llama_batch b = llama_batch_get_one(&tok, 1);
         if (llama_decode(h->ctx, b) != 0) {
-            rc = -2;
+            // Text was already delivered; keep it rather than failing the whole reply.
             break;
         }
         h->cache.push_back(tok);
-        generated++;
+        if ((generated & 3) == 0) maybe_trim(h);
     }
 
     llama_sampler_free(smpl);
@@ -241,6 +280,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_localmind_core_NativeLlama_nativeStop(JNIEnv*, jobject, jlong handle) {
     Handle* h = reinterpret_cast<Handle*>(static_cast<intptr_t>(handle));
     if (h) h->stop = true;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_localmind_core_NativeLlama_nativeTrim(JNIEnv*, jobject, jlong handle) {
+    Handle* h = reinterpret_cast<Handle*>(static_cast<intptr_t>(handle));
+    if (h && h->big) trim_model_pages(h->baseName);
 }
 
 extern "C" JNIEXPORT void JNICALL

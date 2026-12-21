@@ -11,7 +11,8 @@ import java.io.File
 /**
  * Runs GGUF models through a current llama.cpp build.
  * Weights are memory-mapped, so models larger than RAM can run: the OS keeps the hot parts
- * in memory and reads the rest from storage. Works best with mixture-of-experts models.
+ * in memory and reads the rest from storage. For files bigger than half of RAM the engine also
+ * avoids copying weights into RAM and drops mapped pages again when memory gets tight.
  */
 class NativeLlamaEngine : AIEngine {
 
@@ -19,10 +20,13 @@ class NativeLlamaEngine : AIEngine {
     @Volatile private var handle = 0L
     @Volatile private var think = false
     @Volatile private var system = ""
+    @Volatile private var ctxSize = 8192
+    private var safeLevel = 0
     private var modelName = ""
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    override val historyCharBudget: Int = 12000
+    /** About 1.3 characters of history per context token, leaving room for the system prompt and the answer. */
+    override val historyCharBudget: Int get() = (ctxSize * 1.3).toInt()
     override val canStop: Boolean = true
 
     override fun isLoaded(): Boolean = handle != 0L
@@ -35,22 +39,38 @@ class NativeLlamaEngine : AIEngine {
         system = text
     }
 
+    override fun setSafeLevel(level: Int) {
+        safeLevel = level.coerceIn(0, 3)
+    }
+
     override fun stopGeneration() {
         val h = handle
         if (h != 0L) NativeLlama.nativeStop(h)
     }
 
+    override fun trimMemory() {
+        val h = handle
+        if (h != 0L) NativeLlama.nativeTrim(h)
+    }
+
     override suspend fun load(modelPath: String) {
         withContext(Dispatchers.Default) {
             unload()
-            modelName = File(modelPath).name
+            val file = File(modelPath)
+            modelName = file.name
+            val ram = totalRamBytes()
+            val big = ram > 0 && file.length() > ram / 2
+            // Safer settings after the app was killed in the middle of a task.
+            val ctx = (if (big) 4096 else 8192 shr safeLevel).coerceAtLeast(4096)
+            val batch = ((if (big) 256 else 512) shr safeLevel).coerceAtLeast(64)
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 6)
-            val h = synchronized(lock) { NativeLlama.nativeLoad(modelPath, CONTEXT, threads, BATCH) }
+            val h = synchronized(lock) { NativeLlama.nativeLoad(modelPath, ctx, threads, batch, big) }
             if (h == 0L) {
                 throw IllegalStateException(
                     "llama.cpp could not load this file. " + NativeLlama.nativeLastError().trim()
                 )
             }
+            ctxSize = ctx
             handle = h
         }
     }
@@ -69,9 +89,7 @@ class NativeLlamaEngine : AIEngine {
         val thinkNow = think
         val sys = system
         val usingTools = sys.contains("<tool_call>")
-        val prompt = PromptBuilder.build(
-            history, PromptBuilder.detect(modelName), historyCharBudget, modelName, thinkNow, sys
-        )
+        val template = PromptBuilder.detect(modelName)
         // Lower temperature = more reliable answers and tool calls.
         val temp = when {
             thinkNow -> 1.0f
@@ -86,24 +104,37 @@ class NativeLlamaEngine : AIEngine {
         }
         scope.launch {
             try {
-                val rc = synchronized(lock) {
-                    if (handle != h) {
-                        -9
-                    } else {
-                        NativeLlama.nativeGenerate(
-                            h,
-                            prompt.toByteArray(Charsets.UTF_8),
-                            maxNew,
-                            temp,
-                            20,
-                            topP,
-                            TokenSink { bytes -> onToken(String(bytes, Charsets.UTF_8)) },
-                        )
+                var budget = historyCharBudget
+                var attempts = 0
+                var rc = 0
+                while (true) {
+                    val prompt = PromptBuilder.build(history, template, budget, modelName, thinkNow, sys)
+                    rc = synchronized(lock) {
+                        if (handle != h) {
+                            -9
+                        } else {
+                            NativeLlama.nativeGenerate(
+                                h,
+                                prompt.toByteArray(Charsets.UTF_8),
+                                maxNew,
+                                temp,
+                                20,
+                                topP,
+                                TokenSink { bytes -> onToken(String(bytes, Charsets.UTF_8)) },
+                            )
+                        }
                     }
+                    attempts++
+                    // Prompt too long or failed before any text: retry with less history.
+                    if ((rc == -3 || rc == -2) && attempts < 5 && budget > 1200) {
+                        budget = budget * 2 / 3
+                        continue
+                    }
+                    break
                 }
                 when {
                     rc >= 0 || rc == -9 -> onDone()
-                    rc == -3 -> onError("The conversation is too long for the model's context window. Start a new chat.")
+                    rc == -3 -> onError("The prompt is too long for the model's context window. Start a new chat.")
                     else -> onError("Generation failed (code $rc). " + NativeLlama.nativeLastError().trim())
                 }
             } catch (t: Throwable) {
@@ -122,8 +153,12 @@ class NativeLlamaEngine : AIEngine {
         }
     }
 
-    companion object {
-        const val CONTEXT = 8192
-        const val BATCH = 512
+    private fun totalRamBytes(): Long = try {
+        File("/proc/meminfo").useLines { lines ->
+            val line = lines.firstOrNull { it.startsWith("MemTotal:") }
+            (line?.filter { it.isDigit() }?.toLongOrNull() ?: 0L) * 1024L
+        }
+    } catch (e: Exception) {
+        0L
     }
 }

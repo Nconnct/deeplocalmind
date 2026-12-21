@@ -79,7 +79,7 @@ fun App(vm: MainViewModel) {
     // Auto-dismiss notices.
     LaunchedEffect(state.notice) {
         if (state.notice != null) {
-            delay(6000)
+            delay(if ((state.notice?.length ?: 0) > 80) 15000L else 6000L)
             vm.dismissNotice()
         }
     }

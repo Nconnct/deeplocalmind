@@ -99,6 +99,8 @@ object PromptBuilder {
         var s = t
         val close = s.lastIndexOf("</think>")
         if (close >= 0) s = s.substring(close + 8)
-        return s.replace(Regex("<think>.*", RegexOption.DOT_MATCHES_ALL), "").trim()
+        val open = s.indexOf("<think>")
+        if (open >= 0) s = s.substring(0, open)
+        return s.trim()
     }
 }

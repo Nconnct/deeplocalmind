@@ -69,3 +69,8 @@ Model files are memory-mapped and, when the file is bigger than half of RAM, rea
 
 ## Apps and programs (APK, EXE, ...)
 The phone cannot compile them. The AI writes the full source project plus a GitHub Actions workflow; push the folder to GitHub to get the built file.
+
+## If it crashes or Android closes it
+- On the next start the app tells you why it stopped (low memory, native crash, app error) and resumes the interrupted task automatically, with lower memory settings after each unexpected stop.
+- Errors during a task are retried automatically (up to 8 times in a row) instead of stopping the task.
+- For models bigger than half of your RAM the engine skips weight repacking (which would copy the whole model into RAM) and drops mapped model pages again when memory gets tight. Expect it to be slow; for long jobs a smaller model is far more reliable.

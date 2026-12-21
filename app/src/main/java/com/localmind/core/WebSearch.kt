@@ -46,7 +46,7 @@ object WebSearch {
                     "bing" -> bing(q)
                     else -> wikipedia(q)
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 emptyList()
             }
             if (r.isNotEmpty()) return@withContext r

@@ -4,12 +4,14 @@ import org.json.JSONObject
 
 data class ToolCall(val name: String, val args: Map<String, String>)
 
-/** Finds and displays tool calls written by the model. */
+/**
+ * Finds and displays tool calls written by the model.
+ * Plain string scanning (no regular expressions), so very long replies cannot overflow the regex engine.
+ */
 object ToolCalls {
 
-    private val BLOCK = Regex("<tool_call>(.*?)</tool_call>", RegexOption.DOT_MATCHES_ALL)
-    private val FUNC = Regex("<function=([A-Za-z0-9_]+)>(.*?)(?:</function>|$)", RegexOption.DOT_MATCHES_ALL)
-    private val PARAM = Regex("<parameter=([A-Za-z0-9_]+)>(.*?)</parameter>", RegexOption.DOT_MATCHES_ALL)
+    private const val OPEN = "<tool_call>"
+    private const val CLOSE = "</tool_call>"
 
     /** The model's reply without its reasoning. Tool calls inside reasoning never run. */
     fun visible(text: String): String {
@@ -21,10 +23,17 @@ object ToolCalls {
     }
 
     fun parse(text: String): List<ToolCall> {
+        val t = visible(text)
         val out = ArrayList<ToolCall>()
-        for (m in BLOCK.findAll(visible(text))) {
-            val call = parseBlock(m.groupValues[1])
+        var pos = 0
+        while (true) {
+            val s = t.indexOf(OPEN, pos)
+            if (s < 0) break
+            val e = t.indexOf(CLOSE, s + OPEN.length)
+            if (e < 0) break
+            val call = parseBlock(t.substring(s + OPEN.length, e))
             if (call != null) out.add(call)
+            pos = e + CLOSE.length
         }
         return out
     }
@@ -32,17 +41,25 @@ object ToolCalls {
     /** Text with tool-call blocks removed, plus one short label per call. */
     fun display(text: String): Pair<String, List<String>> {
         val labels = ArrayList<String>()
-        var clean = BLOCK.replace(text) { m ->
-            val call = parseBlock(m.groupValues[1])
+        val sb = StringBuilder()
+        var pos = 0
+        while (true) {
+            val s = text.indexOf(OPEN, pos)
+            if (s < 0) {
+                sb.append(text, pos, text.length)
+                break
+            }
+            sb.append(text, pos, s)
+            val e = text.indexOf(CLOSE, s + OPEN.length)
+            if (e < 0) {
+                labels.add("Calling a tool…")
+                break
+            }
+            val call = parseBlock(text.substring(s + OPEN.length, e))
             if (call != null) labels.add(label(call))
-            ""
+            pos = e + CLOSE.length
         }
-        val open = clean.indexOf("<tool_call>")
-        if (open >= 0) {
-            clean = clean.substring(0, open)
-            labels.add("Calling a tool…")
-        }
-        return clean.trim() to labels
+        return sb.toString().trim() to labels
     }
 
     fun label(c: ToolCall): String {
@@ -51,13 +68,30 @@ object ToolCalls {
     }
 
     private fun parseBlock(body: String): ToolCall? {
-        val f = FUNC.find(body)
-        if (f != null) {
+        val fs = body.indexOf("<function=")
+        if (fs >= 0) {
+            val nameEnd = body.indexOf('>', fs)
+            if (nameEnd < 0) return null
+            val name = body.substring(fs + 10, nameEnd).trim()
+            if (name.isEmpty() || !name.all { it.isLetterOrDigit() || it == '_' }) return null
+            var fe = body.indexOf("</function>", nameEnd)
+            if (fe < 0) fe = body.length
+            val inner = body.substring(nameEnd + 1, fe)
             val args = LinkedHashMap<String, String>()
-            for (p in PARAM.findAll(f.groupValues[2])) {
-                args[p.groupValues[1]] = trimOneNewline(p.groupValues[2])
+            var p = 0
+            while (true) {
+                val ps = inner.indexOf("<parameter=", p)
+                if (ps < 0) break
+                val keyEnd = inner.indexOf('>', ps)
+                if (keyEnd < 0) break
+                val key = inner.substring(ps + 11, keyEnd).trim()
+                var pe = inner.indexOf("</parameter>", keyEnd)
+                val missingEnd = pe < 0
+                if (missingEnd) pe = inner.length
+                args[key] = trimOneNewline(inner.substring(keyEnd + 1, pe))
+                p = if (missingEnd) inner.length else pe + 12
             }
-            return ToolCall(f.groupValues[1], args)
+            return ToolCall(name, args)
         }
         return try {
             val o = JSONObject(body.trim())
