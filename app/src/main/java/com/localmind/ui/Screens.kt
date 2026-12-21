@@ -239,11 +239,13 @@ fun ChatScreen(
     onBack: () -> Unit,
     onNew: () -> Unit,
     onToggleWeb: () -> Unit,
+    onToggleThink: () -> Unit,
     onSend: (String) -> Unit,
     onRetry: () -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     val lastId = state.messages.lastOrNull()?.id
+    val startsInThink = state.thinkEnabled && state.modelName?.lowercase()?.contains("qwen3") == true
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(
@@ -252,6 +254,15 @@ fun ChatScreen(
         ) {
             TextButton(onClick = onBack) { Text("← Home") }
             Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = onNew,
+                enabled = !state.generating && state.messages.isNotEmpty(),
+            ) { Text("New chat") }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 "Web",
                 style = MaterialTheme.typography.labelLarge,
@@ -259,10 +270,14 @@ fun ChatScreen(
             )
             Spacer(Modifier.width(6.dp))
             Switch(checked = state.webEnabled, onCheckedChange = { onToggleWeb() })
-            TextButton(
-                onClick = onNew,
-                enabled = !state.generating && state.messages.isNotEmpty(),
-            ) { Text("New") }
+            Spacer(Modifier.width(20.dp))
+            Text(
+                "Think",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(6.dp))
+            Switch(checked = state.thinkEnabled, onCheckedChange = { onToggleThink() })
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -314,8 +329,14 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(state.messages.asReversed(), key = { it.id }) { m ->
-                        val waiting = state.generating && m.id == lastId && m.text.isEmpty()
-                        Bubble(m, thinking = if (waiting) (if (state.searching) "Searching the web…" else "…") else null)
+                        val streaming = state.generating && m.id == lastId
+                        val waiting = streaming && m.text.isEmpty()
+                        Bubble(
+                            m,
+                            waitingLabel = if (waiting) (if (state.searching) "Searching the web…" else "…") else null,
+                            streaming = streaming,
+                            startsInThink = startsInThink,
+                        )
                     }
                 }
             }
@@ -351,8 +372,25 @@ fun ChatScreen(
     }
 }
 
+private data class Split(val thinking: String?, val answer: String)
+
+/** Separates the model's reasoning (<think>…</think>) from its final answer. */
+private fun splitThinking(text: String, startsInThink: Boolean, streaming: Boolean): Split {
+    val open = text.indexOf("<think>")
+    val close = text.indexOf("</think>")
+    return when {
+        close >= 0 -> {
+            val start = if (open in 0 until close) open + 7 else 0
+            Split(text.substring(start, close).trim(), text.substring(close + 8).trim())
+        }
+        open >= 0 -> Split(text.substring(open + 7).trim(), "")
+        startsInThink && streaming -> Split(text.trim(), "")
+        else -> Split(null, text)
+    }
+}
+
 @Composable
-private fun Bubble(m: Msg, thinking: String?) {
+private fun Bubble(m: Msg, waitingLabel: String?, streaming: Boolean, startsInThink: Boolean) {
     if (m.fromUser) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
@@ -367,17 +405,61 @@ private fun Bubble(m: Msg, thinking: String?) {
                 )
             }
         }
-    } else {
-        Column {
-            SelectionContainer {
-                Text(
-                    thinking ?: m.text,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    lineHeight = 22.sp,
-                )
+        return
+    }
+
+    val parts = splitThinking(m.text, startsInThink, streaming)
+    var open by remember(m.id) { mutableStateOf(false) }
+    val thinkingNow = parts.thinking != null && parts.answer.isEmpty() && streaming
+    val thinkingText = parts.thinking
+
+    Column {
+        if (waitingLabel != null) {
+            Text(waitingLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            if (thinkingText != null) {
+                Row(
+                    Modifier.clickable { open = !open }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (thinkingNow) "Thinking…" else "Thought process",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (open || thinkingNow) "▾" else "▸",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (open || thinkingNow) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            thinkingText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            if (parts.answer.isNotEmpty()) {
+                SelectionContainer {
+                    Text(
+                        parts.answer,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        lineHeight = 22.sp,
+                    )
+                }
             }
             val src = m.sources
-            if (src != null && thinking == null) {
+            if (src != null && !thinkingNow) {
                 Text(
                     src,
                     style = MaterialTheme.typography.labelSmall,

@@ -42,6 +42,9 @@ interface AIEngine {
         onError: (String) -> Unit,
     )
 
+    /** Turn the model's "thinking" mode on or off (engines that support it). */
+    fun setThinking(enabled: Boolean) {}
+
     /** Give engines that keep their own chat memory the earlier messages (call before load). */
     fun seedHistory(history: List<Msg>) {}
 

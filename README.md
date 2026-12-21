@@ -9,7 +9,7 @@ A small Android chat app that runs LLMs on your phone, with an optional web-sear
 ## Models (import with the Import model button)
 | File | Engine | Where to get it |
 |---|---|---|
-| `.gguf` | llama.cpp | Hugging Face, e.g. Qwen2.5 0.5B/1.5B Instruct Q4_K_M, SmolLM2, Gemma, Llama 3.2 |
+| `.gguf` | llama.cpp (built from source, tag in `gradle.properties`) | Hugging Face, e.g. Qwen2.5 0.5B/1.5B Instruct Q4_K_M, SmolLM2, Gemma, Llama 3.2 |
 | `.litertlm` | LiteRT-LM | `litert-community` on Hugging Face (pick the files ending in `.litertlm`) |
 
 Several models can be imported. Use **Manage models** on the home screen to switch or delete.
@@ -31,7 +31,16 @@ Small models cannot call tools reliably, so the app searches for them rather tha
 
 ## Layout
 - `core/AIEngine.kt`: engine interface and file-type routing
-- `core/LiteRtLmEngine.kt`, `LlamaCppEngine.kt`: the two backends
+- `core/LiteRtLmEngine.kt`, `NativeLlamaEngine.kt` + `NativeLlama.kt` + `app/src/main/cpp/`: the two backends (GGUF runs on llama.cpp, downloaded and compiled at build time)
 - `core/WebSearch.kt`: search and prompt building
 - `core/PromptBuilder.kt`, `core/ModelStore.kt`
 - `MainViewModel.kt`, `MainActivity.kt`, `ui/`
+
+## Big models on a small phone
+- Weights are memory-mapped: Android keeps the hot parts in RAM and reads the rest from storage, so a model larger than RAM can load.
+- This only stays usable for mixture-of-experts models (e.g. Qwen3.6-35B-A3B: 35B total, about 3B active per token). A dense 35B model would need to read the whole file for every token.
+- Keep 12+ GB of free storage. Expect roughly 1-3 tokens/second at best, with Think off.
+- If a newer model architecture fails to load, raise `llamaTag` in `gradle.properties` to a newer llama.cpp release.
+
+## Thinking
+The **Think** switch (chat screen) turns on reasoning for Qwen3-family models. The reasoning appears in a collapsible "Thought process" block, separate from the answer. Off by default because it is much slower.

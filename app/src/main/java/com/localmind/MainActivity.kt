@@ -91,6 +91,7 @@ fun App(vm: MainViewModel) {
                 onBack = vm::goHome,
                 onNew = vm::newChat,
                 onToggleWeb = vm::toggleWeb,
+                onToggleThink = vm::toggleThink,
                 onSend = vm::send,
                 onRetry = vm::retryLoad,
             )

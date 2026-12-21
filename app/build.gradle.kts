@@ -12,12 +12,29 @@ android {
 
     defaultConfig {
         applicationId = "com.localmind"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 2
         versionName = "2.0"
         // Phones are arm64; dropping other ABIs keeps the APK smaller.
         ndk { abiFilters += "arm64-v8a" }
+
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DLLAMA_CPP_TAG=${project.findProperty("llamaTag") ?: "b8646"}",
+                )
+            }
+        }
+    }
+
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {
@@ -62,6 +79,5 @@ dependencies {
 
     // Engine 1: LiteRT-LM, runs .litertlm models
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
-    // Engine 2: llama.cpp, runs .gguf models
-    implementation("io.github.ljcamargo:llamacpp-kotlin:0.4.0")
+    // GGUF runs on our own JNI bridge to llama.cpp (app/src/main/cpp), built from source.
 }

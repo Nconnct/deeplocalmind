@@ -19,8 +19,14 @@ object PromptBuilder {
         }
     }
 
-    fun build(history: List<Msg>, template: Template, charBudget: Int, modelName: String = ""): String {
-        val noThink = "qwen3" in modelName.lowercase()
+    fun build(
+        history: List<Msg>,
+        template: Template,
+        charBudget: Int,
+        modelName: String = "",
+        think: Boolean = false,
+    ): String {
+        val qwen3 = "qwen3" in modelName.lowercase()
         val picked = ArrayDeque<Msg>()
         var used = 0
         for (m in history.asReversed()) {
@@ -38,10 +44,9 @@ object PromptBuilder {
 
         val sb = StringBuilder()
         val items = picked.toList()
-        val lastUserIndex = items.indexOfLast { it.fromUser }
-        for ((idx, m) in items.withIndex()) {
+        for (m in items) {
             var text = m.text.trim()
-            if (noThink && template == Template.CHATML && idx == lastUserIndex) text += " /no_think"
+            if (!m.fromUser) text = stripThink(text)
             when (template) {
                 Template.GEMMA ->
                     sb.append("<start_of_turn>").append(if (m.fromUser) "user" else "model")
@@ -61,11 +66,23 @@ object PromptBuilder {
         }
         when (template) {
             Template.GEMMA -> sb.append("<start_of_turn>model\n")
-            Template.CHATML -> sb.append("<|im_start|>assistant\n")
+            Template.CHATML -> {
+                sb.append("<|im_start|>assistant\n")
+                // Qwen3 family: an empty think block switches thinking off.
+                if (qwen3) sb.append(if (think) "<think>\n" else "<think>\n\n</think>\n\n")
+            }
             Template.LLAMA3 -> sb.append("<|start_header_id|>assistant<|end_header_id|>\n\n")
             Template.PHI3 -> sb.append("<|assistant|>\n")
             Template.PLAIN -> sb.append("Assistant:")
         }
         return sb.toString()
+    }
+
+    /** Removes reasoning from earlier assistant turns before they go back into the prompt. */
+    private fun stripThink(t: String): String {
+        var s = t
+        val close = s.lastIndexOf("</think>")
+        if (close >= 0) s = s.substring(close + 8)
+        return s.replace(Regex("<think>.*", RegexOption.DOT_MATCHES_ALL), "").trim()
     }
 }

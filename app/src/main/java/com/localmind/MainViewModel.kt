@@ -8,7 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.localmind.core.AIEngine
 import com.localmind.core.EngineKind
 import com.localmind.core.LiteRtLmEngine
-import com.localmind.core.LlamaCppEngine
+import com.localmind.core.NativeLlamaEngine
 import com.localmind.core.ModelStore
 import com.localmind.core.WebSearch
 import kotlinx.coroutines.CancellationException
@@ -52,6 +52,7 @@ data class UiState(
     val generating: Boolean = false,
     val searching: Boolean = false,
     val webEnabled: Boolean = false,
+    val thinkEnabled: Boolean = false,
     val messages: List<Msg> = emptyList(),
     val notice: String? = null,
 )
@@ -70,7 +71,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private var idleJob: Job? = null
 
     private val _state = MutableStateFlow(
-        UiState(webEnabled = prefs.getBoolean("web", false), messages = loadChat())
+        UiState(
+            webEnabled = prefs.getBoolean("web", false),
+            thinkEnabled = prefs.getBoolean("think", false),
+            messages = loadChat(),
+        )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -82,7 +87,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun createEngine(kind: EngineKind): AIEngine = when (kind) {
         EngineKind.LITERT_LM -> LiteRtLmEngine(app)
-        EngineKind.LLAMA_CPP -> LlamaCppEngine(app)
+        EngineKind.LLAMA_CPP -> NativeLlamaEngine()
     }
 
     private fun unloadAll() {
@@ -189,6 +194,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         val enabled = !_state.value.webEnabled
         prefs.edit().putBoolean("web", enabled).apply()
         _state.update { it.copy(webEnabled = enabled) }
+    }
+
+    /** Thinking mode: the model reasons first (slower, often smarter). Off by default for speed. */
+    fun toggleThink() {
+        val enabled = !_state.value.thinkEnabled
+        prefs.edit().putBoolean("think", enabled).apply()
+        _state.update { it.copy(thinkEnabled = enabled) }
     }
 
     // ---- models -----------------------------------------------------------
@@ -328,6 +340,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             withContext(Dispatchers.Default) {
+                engine.setThinking(s.thinkEnabled)
                 engine.generate(
                     history = input,
                     onToken = this@MainViewModel::appendToken,
