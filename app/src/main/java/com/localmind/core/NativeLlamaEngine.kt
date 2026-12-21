@@ -64,6 +64,7 @@ class NativeLlamaEngine : AIEngine {
             val ctx = (if (big) 4096 else 8192 shr safeLevel).coerceAtLeast(4096)
             val batch = ((if (big) 256 else 512) shr safeLevel).coerceAtLeast(64)
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 6)
+            Diagnostics.step("engine load: big=$big ctx=$ctx batch=$batch threads=$threads safe=$safeLevel ram=${ram / 1_048_576} MB")
             val h = synchronized(lock) { NativeLlama.nativeLoad(modelPath, ctx, threads, batch, big) }
             if (h == 0L) {
                 throw IllegalStateException(
@@ -109,6 +110,7 @@ class NativeLlamaEngine : AIEngine {
                 var rc = 0
                 while (true) {
                     val prompt = PromptBuilder.build(history, template, budget, modelName, thinkNow, sys)
+                    Diagnostics.step("native generate: ${prompt.length} chars, attempt ${attempts + 1}")
                     rc = synchronized(lock) {
                         if (handle != h) {
                             -9
@@ -132,6 +134,7 @@ class NativeLlamaEngine : AIEngine {
                     }
                     break
                 }
+                Diagnostics.step("native generate finished: code $rc, ${Diagnostics.memory()}")
                 when {
                     rc >= 0 || rc == -9 -> onDone()
                     rc == -3 -> onError("The prompt is too long for the model's context window. Start a new chat.")

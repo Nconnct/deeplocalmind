@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.localmind.ui.Banner
+import com.localmind.ui.ReportCard
 import com.localmind.ui.ChatScreen
 import com.localmind.ui.HomeScreen
 import com.localmind.ui.LocalMindTheme
@@ -116,6 +117,10 @@ fun App(vm: MainViewModel) {
                 onStop = vm::stop,
                 onRetry = vm::retryLoad,
             )
+        }
+        val report = state.report
+        if (report != null) {
+            ReportCard(report, onDismiss = vm::dismissReport, modifier = Modifier.align(Alignment.BottomCenter))
         }
         val notice = state.notice
         if (notice != null) {

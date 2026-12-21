@@ -42,6 +42,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -595,5 +597,34 @@ fun Banner(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(14.dp),
         )
+    }
+}
+
+/** Explains why the app last stopped. Copy it to send to the developer. */
+@Composable
+fun ReportCard(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val clipboard = LocalClipboardManager.current
+    Surface(
+        modifier = modifier.padding(12.dp).fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shadowElevation = 6.dp,
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text("Why LocalMind stopped", fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 14,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(text)) }) { Text("Copy") }
+                TextButton(onClick = onDismiss) { Text("Dismiss") }
+            }
+        }
     }
 }

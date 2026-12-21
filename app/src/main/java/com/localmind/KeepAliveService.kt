@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.PowerManager
 
@@ -26,6 +28,7 @@ class KeepAliveService : Service() {
             return START_STICKY
         }
         running = true
+        wanted = true
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
@@ -91,12 +94,24 @@ class KeepAliveService : Service() {
         @Volatile var running = false
             private set
 
+        @Volatile private var wanted = false
+        private val handler = Handler(Looper.getMainLooper())
+
+        /** Starts the service if it is not already running. */
         fun start(context: Context) {
-            context.startForegroundService(Intent(context, KeepAliveService::class.java))
+            wanted = true
+            if (!running) context.startForegroundService(Intent(context, KeepAliveService::class.java))
         }
 
+        /**
+         * Stops the service a few seconds later (unless work started again). Stopping right after
+         * starting makes Android crash the app, so it never happens immediately.
+         */
         fun stop(context: Context) {
-            context.stopService(Intent(context, KeepAliveService::class.java))
+            wanted = false
+            handler.postDelayed({
+                if (!wanted) context.stopService(Intent(context, KeepAliveService::class.java))
+            }, 3000)
         }
     }
 }

@@ -68,6 +68,8 @@ data class UiState(
     val webEnabled: Boolean = false,
     val thinkEnabled: Boolean = false,
     val folderName: String? = null,
+    /** Why the app last stopped, plus its last steps (shown until dismissed). */
+    val report: String? = null,
     val messages: List<Msg> = emptyList(),
     val notice: String? = null,
 )
@@ -123,18 +125,20 @@ class MainViewModel(private val app: Application) {
         refreshModels()
 
         val problem = Diagnostics.lastProblem(app, prefs)
-        if (problem != null) _state.update { it.copy(notice = problem) }
+        if (problem != null) {
+            val steps = Diagnostics.recentSteps(18)
+            _state.update {
+                it.copy(report = problem + if (steps.isNotBlank()) "\n\nLast steps before it stopped:\n$steps" else "")
+            }
+        }
+        Diagnostics.step("app started (resume flag: $wasWorking)")
 
         // Background keep-alive and "resume after restart" follow the generating flag.
         scope.launch {
             _state.map { it.generating }.distinctUntilChanged().drop(1).collect { working ->
                 prefs.edit().putBoolean("resume", working).apply()
                 try {
-                    if (working) {
-                        if (!KeepAliveService.running) KeepAliveService.start(app)
-                    } else {
-                        KeepAliveService.stop(app)
-                    }
+                    if (working) KeepAliveService.start(app) else KeepAliveService.stop(app)
                 } catch (e: Exception) {
                     // The task still runs; it just may not survive the app being closed.
                 }
@@ -160,6 +164,8 @@ class MainViewModel(private val app: Application) {
                 scope.launch(Dispatchers.Main) { load() }
             }
         }
+        // A service restarted by Android with nothing to resume should not linger.
+        if (!resumePending) KeepAliveService.stop(app)
     }
 
     private fun createEngine(kind: EngineKind): AIEngine = when (kind) {
@@ -349,6 +355,8 @@ class MainViewModel(private val app: Application) {
 
     fun dismissNotice() = _state.update { it.copy(notice = null) }
 
+    fun dismissReport() = _state.update { it.copy(report = null) }
+
     /** Web access switch. When off, the app makes no network requests at all. */
     fun toggleWeb() {
         val enabled = !_state.value.webEnabled
@@ -426,6 +434,7 @@ class MainViewModel(private val app: Application) {
             return
         }
         _state.update { it.copy(loading = true, loadError = null) }
+        Diagnostics.step("loading ${file.name} (${file.length() / 1_048_576} MB), ${Diagnostics.memory()}")
         val earlier = s.messages
         scope.launch {
             try {
@@ -436,6 +445,7 @@ class MainViewModel(private val app: Application) {
                 engine.setSafeLevel(prefs.getInt("resumeTries", 0).coerceAtMost(3))
                 engine.seedHistory(earlier)
                 engine.load(file.absolutePath)
+                Diagnostics.step("model loaded, ${Diagnostics.memory()}")
                 _state.update { it.copy(ready = true, loading = false, canStop = engine.canStop) }
                 if (resumePending) {
                     resumePending = false
@@ -444,6 +454,7 @@ class MainViewModel(private val app: Application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                Diagnostics.step("load failed: ${t.javaClass.simpleName} ${t.message?.take(100)}")
                 current = null
                 currentKind = null
                 resumePending = false
@@ -519,6 +530,7 @@ class MainViewModel(private val app: Application) {
     private suspend fun startEngine(engine: AIEngine, input: List<Msg>) {
         val think = _state.value.thinkEnabled
         val system = systemPrompt()
+        Diagnostics.step("generating, ${input.size} messages, ${Diagnostics.memory()}")
         withContext(Dispatchers.Default) {
             engine.setThinking(think)
             engine.setSystemPrompt(system)
@@ -625,6 +637,7 @@ class MainViewModel(private val app: Application) {
             _state.update { it.copy(generating = false) }
             return
         }
+        Diagnostics.step("tools: " + calls.joinToString { it.name } + if (cutOff) " (cut off)" else "")
         scope.launch {
             val outcomes = withContext(Dispatchers.IO) {
                 calls.map { c -> if (c.name == "save_notes") saveNotes(c.args["text"] ?: "") else tools.execute(c) }
@@ -673,6 +686,7 @@ class MainViewModel(private val app: Application) {
     }
 
     private fun failGeneration(message: String) {
+        Diagnostics.step("error: ${message.take(120)}")
         failures++
         val retry = folderActive() && !stopRequested && failures <= MAX_RETRIES
         _state.update { s ->
